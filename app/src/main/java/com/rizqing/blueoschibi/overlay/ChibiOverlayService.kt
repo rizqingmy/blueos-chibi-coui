@@ -605,6 +605,9 @@ class ChibiOverlayService : Service() {
         val loader = AssetLoader(engine, provider, EntityManager.get())
         val resources = ResourceLoader(engine)
         val lights = IntArray(2) { EntityManager.get().create() }
+        private var fallbackSurface: Surface? = null
+        private var vpW = 0
+        private var vpH = 0
 
         init {
             view.scene = scene
@@ -632,6 +635,8 @@ class ChibiOverlayService : Service() {
                 override fun onNativeWindowChanged(surface: Surface) {
                     swap?.let { engine.destroySwapChain(it) }
                     swap = engine.createSwapChain(surface, ui.swapChainFlags)
+                    syncSize(texture.width, texture.height)
+                    wake()
                 }
 
                 override fun onDetachedFromSurface() {
@@ -643,10 +648,30 @@ class ChibiOverlayService : Service() {
                 }
 
                 override fun onResized(width: Int, height: Int) {
-                    view.viewport = Viewport(0, 0, width, height)
+                    val w = if (width > 0) width else texture.width
+                    val h = if (height > 0) height else texture.height
+                    if (w > 0 && h > 0) {
+                        vpW = w
+                        vpH = h
+                        view.viewport = Viewport(0, 0, w, h)
+                    }
                 }
             }
+            if (texture.width > 0 && texture.height > 0) {
+                ui.setDesiredSize(texture.width, texture.height)
+            }
             ui.attachTo(texture)
+            syncSize(texture.width, texture.height)
+        }
+
+        fun syncSize(w: Int, h: Int) {
+            if (w <= 0 || h <= 0) return
+            if (vpW != w || vpH != h) {
+                vpW = w
+                vpH = h
+                view.viewport = Viewport(0, 0, w, h)
+                ui.setDesiredSize(w, h)
+            }
         }
 
         fun load(buf: ByteBuffer, name: String): ChibiGlbHelper.Model? {
@@ -663,16 +688,29 @@ class ChibiOverlayService : Service() {
         }
 
         fun draw(nanos: Long, wDp: Float, hDp: Float) {
+            if (swap == null && texture.isAvailable) {
+                texture.surfaceTexture?.let { st ->
+                    fallbackSurface?.release()
+                    val surf = Surface(st)
+                    fallbackSurface = surf
+                    swap = engine.createSwapChain(surf, ui.swapChainFlags)
+                }
+            }
             val s = swap ?: return
+            syncSize(texture.width, texture.height)
+            if (vpW <= 0 || vpH <= 0) return
             camera.setProjection(Camera.Projection.ORTHO, 0.0, wDp.toDouble(), -hDp.toDouble(), 0.0, 1.0, 10000.0)
             if (renderer.beginFrame(s, nanos)) {
                 renderer.render(view)
                 renderer.endFrame()
+                texture.invalidate()
             }
         }
 
         fun destroy() {
             ui.detach()
+            fallbackSurface?.release()
+            fallbackSurface = null
             swap?.let { engine.destroySwapChain(it) }
             resources.destroy()
             loader.destroy()
