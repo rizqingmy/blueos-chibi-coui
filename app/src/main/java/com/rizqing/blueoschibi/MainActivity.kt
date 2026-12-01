@@ -24,11 +24,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             var config by remember { mutableStateOf(ChibiPrefs.load(this)) }
 
-            BlueOSChibiTheme(
-                themeModeIndex = config.themeMode,
-                seedColorIndex = config.seedColorIndex,
-            ) {
-                val darkMode = isThemeDark(config.themeMode)
+            BlueOSChibiTheme(config = config) {
+                val darkMode = isThemeDark(config)
                 DisposableEffect(darkMode) {
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { darkMode },

@@ -9,9 +9,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * GLB loader & Filament model pose helper adapted from BlueOS (https://github.com/m89wppy/BlueOS).
+ * Measures posed world-space bounds so every chibi (sample, Blue Archive, custom) shares a consistent height.
  */
 object ChibiGlbHelper {
     private const val TAG = "ChibiGlbHelper"
@@ -21,14 +25,15 @@ object ChibiGlbHelper {
     private val IDLE_RX = listOf(
         "(\\d+_)?Cafe_Idle",
         "NonWeapon_Idle",
-        "Normal_Idle",
+        "Normal_Idle(01)?",
         "Idle",
         "Formation_Idle",
         ".*idle.*",
     ).map { Regex(it, RX_I) }
 
+    // Safe in-place cafe / cute interaction clips (excludes Exs/Victory_Start/Vital_Death cutscenes that fly off-screen)
     private val ACT_CLIPS = Regex(
-        "NonWeapon_(Keyboard|Bass|Guitar|Stretching|Study|DessertTable)|(\\d+_)?(Public(01|_01)?|Victory_Start|Normal(01)?_Callsign|Exs)",
+        "NonWeapon_(Keyboard|Bass|Guitar|Stretching|Study|DessertTable)|(\\d+_)?(Cafe_Reaction|Normal\\d*_Public\\d*|Public\\d*|Victory_End(_Random)?|Normal_Callsign(_Random)?)",
         RX_I,
     )
 
@@ -60,16 +65,17 @@ object ChibiGlbHelper {
                         var json = g.toString().replace("\\/", "/").toByteArray(Charsets.UTF_8)
                         val pad = (4 - json.size % 4) % 4
                         if (pad > 0) json += ByteArray(pad) { ' '.code.toByte() }
-                        val rest = bytes.copyOfRange(20 + len, bytes.size)
-                        val nb = ByteBuffer.allocate(20 + json.size + rest.size).order(ByteOrder.LITTLE_ENDIAN)
+                        val restLen = bytes.size - (20 + len)
+                        val nb = ByteBuffer.allocateDirect(20 + json.size + restLen).order(ByteOrder.LITTLE_ENDIAN)
                         nb.putInt(0x46546C67)
                             .putInt(2)
-                            .putInt(20 + json.size + rest.size)
+                            .putInt(20 + json.size + restLen)
                             .putInt(json.size)
                             .putInt(0x4E4F534A)
                         nb.put(json)
-                        nb.put(rest)
-                        out = nb.array()
+                        nb.put(bytes, 20 + len, restLen)
+                        nb.flip()
+                        return nb
                     }
                 }
             } catch (e: Exception) {
@@ -79,20 +85,112 @@ object ChibiGlbHelper {
         return ByteBuffer.allocateDirect(out.size).order(ByteOrder.nativeOrder()).put(out).apply { flip() }
     }
 
-    fun bodyBox(engine: Engine, asset: FilamentAsset): Box {
+    private data class PosedBounds(
+        val centerX: Float,
+        val minY: Float,
+        val centerZ: Float,
+        val width: Float,
+        val height: Float,
+    )
+
+    private fun measurePosedBounds(engine: Engine, asset: FilamentAsset, headEntity: Int): PosedBounds {
         val rm = engine.renderableManager
-        var best: Box? = null
-        var bestVolume = 0f
-        for (e in asset.entities) {
-            if (!rm.hasComponent(e)) continue
-            val b = rm.getAxisAlignedBoundingBox(rm.getInstance(e), Box())
-            val v = b.halfExtent[0] * b.halfExtent[1] * b.halfExtent[2]
-            if (best == null || v > bestVolume) {
-                best = b
-                bestVolume = v
+        val tm = engine.transformManager
+        val rootInst = tm.getInstance(asset.root)
+        val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        if (rootInst != 0) tm.setTransform(rootInst, identity)
+
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        val world = FloatArray(16)
+        val localBox = Box()
+        var found = false
+
+        // Measure body/face/hair/clothes meshes (skip detached auxiliary props if core body meshes exist)
+        val entities = asset.entities
+        val coreEntities = entities.filter { e ->
+            if (!rm.hasComponent(e) || !tm.hasComponent(e)) return@filter false
+            val n = asset.getName(e)?.lowercase().orEmpty()
+            !n.contains("prop") && !n.contains("weapon") && !n.contains("shadow") && !n.contains("mouth_")
+        }
+        val targets = if (coreEntities.isNotEmpty()) coreEntities else entities.toList()
+
+        for (e in targets) {
+            if (!rm.hasComponent(e) || !tm.hasComponent(e)) continue
+            rm.getAxisAlignedBoundingBox(rm.getInstance(e), localBox)
+            tm.getWorldTransform(tm.getInstance(e), world)
+            val cx = localBox.center[0]
+            val cy = localBox.center[1]
+            val cz = localBox.center[2]
+            val hx = localBox.halfExtent[0]
+            val hy = localBox.halfExtent[1]
+            val hz = localBox.halfExtent[2]
+            if (hx <= 0f && hy <= 0f && hz <= 0f) continue
+
+            // Transform all 8 AABB corners by world transform
+            for (sx in -1..1 step 2) {
+                for (sy in -1..1 step 2) {
+                    for (sz in -1..1 step 2) {
+                        val lx = cx + sx * hx
+                        val ly = cy + sy * hy
+                        val lz = cz + sz * hz
+                        val wx = world[0] * lx + world[4] * ly + world[8] * lz + world[12]
+                        val wy = world[1] * lx + world[5] * ly + world[9] * lz + world[13]
+                        val wz = world[2] * lx + world[6] * ly + world[10] * lz + world[14]
+                        minX = min(minX, wx)
+                        minY = min(minY, wy)
+                        minZ = min(minZ, wz)
+                        maxX = max(maxX, wx)
+                        maxY = max(maxY, wy)
+                        maxZ = max(maxZ, wz)
+                    }
+                }
+            }
+            found = true
+        }
+
+        if (!found) {
+            val ab = asset.boundingBox
+            minX = ab.center[0] - ab.halfExtent[0]
+            maxX = ab.center[0] + ab.halfExtent[0]
+            minY = ab.center[1] - ab.halfExtent[1]
+            maxY = ab.center[1] + ab.halfExtent[1]
+            minZ = ab.center[2] - ab.halfExtent[2]
+            maxZ = ab.center[2] + ab.halfExtent[2]
+        }
+
+        // If head bone is higher than raw mesh bounds (e.g. skinned mesh bind pose offset), use head bone anchor
+        if (headEntity != 0 && tm.hasComponent(headEntity)) {
+            tm.getWorldTransform(tm.getInstance(headEntity), world)
+            val headCenterY = world[13]
+            val headX = world[12]
+            val headZ = world[14]
+            if (headCenterY.isFinite() && headCenterY > minY + 0.05f) {
+                // In Blue Archive SD chibis, head center sits ~68-75% up the total stature
+                val estimatedTop = headCenterY + (headCenterY - minY) * 0.34f
+                maxY = max(maxY, estimatedTop)
+                if (abs(headX - (minX + maxX) * 0.5f) > 0.25f) {
+                    minX = headX - 0.25f
+                    maxX = headX + 0.25f
+                    minZ = headZ - 0.2f
+                    maxZ = headZ + 0.2f
+                }
             }
         }
-        return best ?: asset.boundingBox
+
+        val h = (maxY - minY).coerceAtLeast(0.05f)
+        val w = (maxX - minX).coerceAtLeast(0.05f)
+        return PosedBounds(
+            centerX = (minX + maxX) * 0.5f,
+            minY = minY,
+            centerZ = (minZ + maxZ) * 0.5f,
+            width = w,
+            height = h,
+        )
     }
 
     class Model(
@@ -112,32 +210,67 @@ object ChibiGlbHelper {
         }
 
         val idle = find(*IDLE_RX.toTypedArray()).coerceAtLeast(if (names.isEmpty()) -1 else 0)
-        val walk = find(Regex("(\\d+_)?Cafe_Walk", RX_I), Regex("Walk(ing)?", RX_I), Regex(".*walk.*", RX_I), Regex("Move_Ing", RX_I))
+        val walk = find(Regex("(\\d+_)?Cafe_Walk", RX_I), Regex("Walk(ing)?", RX_I), Regex(".*walk.*", RX_I), Regex("Move_Ing(01)?", RX_I))
             .let { if (it < 0) idle else it }
-        val react = find(Regex("(\\d+_)?Cafe_Reaction", RX_I), Regex("Victory_Start|Victory_End|Wave|Yes|ThumbsUp", RX_I), Regex(".*(reaction|victory).*", RX_I))
-        val tap = find(Regex("Vital_Death", RX_I), Regex("Death", RX_I), Regex(".*(death|die).*", RX_I))
+        val react = find(
+            Regex("(\\d+_)?Cafe_Reaction", RX_I),
+            Regex("Victory_End(_Random)?", RX_I),
+            Regex("Normal\\d*_Public\\d*", RX_I),
+            Regex("Public\\d*", RX_I),
+            Regex("Wave|Yes|ThumbsUp", RX_I),
+            Regex(".*(reaction|public).*", RX_I),
+        )
+        // Prefer happy/playful tap animations instead of Vital_Death which drops/flies off-screen
+        val tap = find(
+            Regex("(\\d+_)?Cafe_Reaction", RX_I),
+            Regex("Normal_Callsign(_Random)?", RX_I),
+            Regex("Victory_End(_Random)?", RX_I),
+            Regex("Public\\d*", RX_I),
+            Regex("Jump", RX_I),
+        ).let { if (it < 0) react else it }
         val pick = find(Regex("Formation_Pickup", RX_I), Regex("Jump", RX_I), Regex(".*pickup.*", RX_I))
         val sit = find(Regex("NonWeapon_Sitting", RX_I), Regex("NonWeapon_DessertTable", RX_I), Regex("NonWeapon_Study", RX_I), Regex("Sitting", RX_I), Regex(".*sit.*", RX_I))
-        val hop = find(Regex("Move_Jump", RX_I), Regex("Jump", RX_I), Regex(".*jump.*", RX_I))
+        val hop = find(Regex("Jump", RX_I), Regex("Move_Jump(01)?", RX_I), Regex(".*jump.*", RX_I))
         val acts = names.indices.filter { ACT_CLIPS.matches(names[it]) && it != sit }
 
         private fun has(i: Int) = i in names.indices
         fun duration(i: Int): Float = if (!has(i)) 1f else animator.getAnimationDuration(i).coerceAtLeast(0.05f)
 
         private val tm = engine.transformManager
-        private val box = bodyBox(engine, asset)
-        private val up = if (box.halfExtent[2] > box.halfExtent[1] * 1.3f) 2 else 1
-        private val minUp = box.center[up] - box.halfExtent[up]
-        private val height = (box.halfExtent[up] * 2).coerceAtLeast(0.001f)
-        val widthPerHeight = ((box.halfExtent[0] * 2) / height).coerceIn(0.3f, 1.5f)
-
         private val head = asset.getFirstEntityByName("Bip001 Head").let { if (it != 0) it else asset.getFirstEntityByName("Head") }
         private val neck = asset.getFirstEntityByName("Bip001 Neck")
+        private val rootBone = asset.getFirstEntityByName("Bip001").let { if (it != 0) it else asset.getFirstEntityByName("ChibiRoot") }
+        private val bounds: PosedBounds
+        private val baseRootX: Float
+        private val baseRootY: Float
+        private val baseRootZ: Float
+
         private val m = FloatArray(16)
         private val tmp = FloatArray(16)
         private val rot = FloatArray(16)
         private val lastHead = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         private val lastNeck = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        private var bendApplied = false
+
+        init {
+            if (has(idle)) {
+                animator.applyAnimation(idle, 0f)
+                animator.updateBoneMatrices()
+            }
+            bounds = measurePosedBounds(engine, asset, head)
+            if (rootBone != 0 && tm.hasComponent(rootBone)) {
+                tm.getTransform(tm.getInstance(rootBone), tmp)
+                baseRootX = tmp[12]
+                baseRootY = tmp[13]
+                baseRootZ = tmp[14]
+            } else {
+                baseRootX = 0f
+                baseRootY = 0f
+                baseRootZ = 0f
+            }
+        }
+
+        val widthPerHeight = (bounds.width / bounds.height).coerceIn(0.35f, 1.35f)
 
         fun pose(
             clip: Int,
@@ -155,21 +288,44 @@ object ChibiGlbHelper {
             sizeDp: Float,
             squash: Float,
         ) {
-            undo(head, lastHead)
-            undo(neck, lastNeck)
+            if (bendApplied) {
+                undo(head, lastHead)
+                undo(neck, lastNeck)
+                bendApplied = false
+            }
             if (has(clip)) animator.applyAnimation(clip, t)
-            if (has(prev) && fade < 1f) animator.applyCrossFade(prev, prevT, fade)
-            bend(head, pitch, roll, lastHead)
-            bend(neck, pitch * 0.4f, roll * 0.4f, lastNeck)
+            if (has(prev) && prev != clip && fade < 1f) animator.applyCrossFade(prev, prevT, fade)
+
+            // Guard against animations drifting root bone far away from stage origin
+            if (rootBone != 0 && tm.hasComponent(rootBone)) {
+                val ri = tm.getInstance(rootBone)
+                tm.getTransform(ri, tmp)
+                val maxDrift = bounds.height * 0.45f
+                val dx = tmp[12] - baseRootX
+                val dy = tmp[13] - baseRootY
+                val dz = tmp[14] - baseRootZ
+                if (abs(dx) > maxDrift || abs(dy) > maxDrift || abs(dz) > maxDrift) {
+                    tmp[12] = baseRootX + dx.coerceIn(-maxDrift, maxDrift)
+                    tmp[13] = baseRootY + dy.coerceIn(-maxDrift, maxDrift)
+                    tmp[14] = baseRootZ + dz.coerceIn(-maxDrift, maxDrift)
+                    tm.setTransform(ri, tmp)
+                }
+            }
+
+            if (abs(pitch) > 0.002f || abs(roll) > 0.002f) {
+                bend(head, pitch, roll, lastHead)
+                bend(neck, pitch * 0.4f, roll * 0.4f, lastNeck)
+                bendApplied = true
+            }
             animator.updateBoneMatrices()
 
-            val k = sizeDp / height
+            val k = sizeDp / bounds.height
             Matrix.setIdentityM(m, 0)
             Matrix.translateM(m, 0, px, py, pz)
             Matrix.rotateM(m, 0, Math.toDegrees(tilt.toDouble()).toFloat(), 1f, 0f, 0f)
             Matrix.rotateM(m, 0, Math.toDegrees(turn.toDouble()).toFloat(), 0f, 1f, 0f)
             Matrix.scaleM(m, 0, k * (1 + squash * 0.5f), k * (1 - squash), k * (1 + squash * 0.5f))
-            Matrix.translateM(m, 0, -box.center[0], -minUp, -box.center[2])
+            Matrix.translateM(m, 0, -bounds.centerX, -bounds.minY, -bounds.centerZ)
             tm.setTransform(tm.getInstance(asset.root), m)
         }
 

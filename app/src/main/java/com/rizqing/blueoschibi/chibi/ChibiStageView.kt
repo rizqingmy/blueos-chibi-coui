@@ -30,7 +30,6 @@ import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
-import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiPrefs
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -45,7 +44,7 @@ import kotlin.math.sin
 
 /**
  * Interactive 3D Chibi Stage powered by Google Filament + gltfio,
- * reproducing BlueOS's home-screen chibi behavior in a standalone non-rooted view.
+ * supporting multiple simultaneous chibis, tap-to-hop, double-tap dance, throw physics, and chibi banter.
  */
 @SuppressLint("ClickableViewAccessibility")
 class ChibiStageView(context: Context) : FrameLayout(context) {
@@ -76,6 +75,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     private var lastFrame = 0L
     private var lastDraw = 0L
     private var nextAutoTalk = 0L
+    private var nextBanter = 0L
 
     private var cfg = ChibiPrefs.load(context)
     private val plats = ArrayList<Plat>()
@@ -147,6 +147,15 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         wake()
     }
 
+    fun triggerDanceAll() {
+        chibis.forEach {
+            it.dance()
+            if (cfg.speech) fx.speak(DANCE_LINES.random()) { it.speechAnchor() }
+        }
+        audio.playRandomVoice(cfg.soundMode)
+        wake()
+    }
+
     fun reloadNow() {
         loadedSig = ""
         cfg = ChibiPrefs.load(context)
@@ -203,35 +212,36 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             notifyStats()
             return
         }
+        val total = models.size
+        // Load models sequentially so multiple large GLBs never spike memory simultaneously
         io.execute {
-            val loadedBytes = models.mapNotNull { entry ->
-                try {
+            for ((idx, entry) in models.withIndex()) {
+                if (destroyed || sig != loadedSig) return@execute
+                val buf = try {
                     val raw = if (entry.file != null) {
                         entry.file.readBytes()
                     } else {
                         context.assets.open("sample_chibi.glb").use { it.readBytes() }
                     }
-                    val buf = ChibiGlbHelper.glbForLoading(raw, unlit = cfg.unlitCel)
-                    entry.displayName to buf
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed reading ${entry.displayName}", e)
+                    ChibiGlbHelper.glbForLoading(raw, unlit = cfg.unlitCel)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed reading ${entry.displayName}", t)
                     null
-                }
-            }
-            main.post {
-                if (destroyed || sig != loadedSig) return@post
-                val g = gl ?: Gl().also { gl = it }
-                updateEdges()
-                for ((name, buf) in loadedBytes) {
-                    g.load(buf, name)?.let { model ->
-                        val c = Chibi(model, chibis.size)
+                } ?: continue
+
+                main.post {
+                    if (destroyed || sig != loadedSig) return@post
+                    val g = gl ?: Gl().also { gl = it }
+                    updateEdges()
+                    g.load(buf, entry.displayName)?.let { model ->
+                        val c = Chibi(model, idx, total)
                         c.fit(cfg.sizeDp.toFloat())
                         c.place()
                         chibis += c
                     }
+                    notifyStats()
+                    wake()
                 }
-                notifyStats()
-                wake()
             }
         }
     }
@@ -252,7 +262,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         override fun doFrame(nanos: Long) {
             if (!running || destroyed) return
             if (!texture.isAvailable || width == 0 || height == 0) {
-                main.postDelayed({ if (!destroyed) wake() }, 250)
+                main.postDelayed({ if (!destroyed) wake() }, 120)
                 running = false
                 return
             }
@@ -267,14 +277,36 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
             updateEdges()
             chibis.forEach { it.update(dt, now) }
+            checkBanter(now)
             gl?.draw(nanos, screenW, screenH)
             fx.step(now)
 
             if (cfg.speech && now > nextAutoTalk && chibis.isNotEmpty()) {
-                nextAutoTalk = now + 9000L + (Math.random() * 8000L).toLong()
+                nextAutoTalk = now + 8500L + (Math.random() * 8000L).toLong()
                 val speaker = chibis.filter { !it.busy() }.randomOrNull()
                 if (speaker != null) {
                     fx.speak(CUTE_LINES.random()) { speaker.speechAnchor() }
+                }
+            }
+        }
+    }
+
+    private fun checkBanter(now: Long) {
+        if (chibis.size < 2 || now < nextBanter) return
+        for (i in 0 until chibis.size) {
+            for (j in i + 1 until chibis.size) {
+                val a = chibis[i]
+                val b = chibis[j]
+                if (!a.busy() && !b.busy() && abs(a.x - b.x) < 48f && abs(a.y - b.y) < 28f) {
+                    nextBanter = now + 12000L
+                    a.greet(b.x)
+                    b.greet(a.x)
+                    fx.emote(ChibiFxView.EMOTE_HEART) { a.speechAnchor() }
+                    fx.emote(ChibiFxView.EMOTE_NOTE) { b.speechAnchor() }
+                    if (cfg.speech) {
+                        fx.speak(BANTER_LINES.random()) { a.speechAnchor() }
+                    }
+                    return
                 }
             }
         }
@@ -322,20 +354,28 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
     // ------------------------------------------------------------------ Touch
 
-    private class Press(val c: Chibi, val x: Float, val y: Float, val t: Long, val onHead: Boolean) {
+    private class Press(val c: Chibi?, val x: Float, val y: Float, val t: Long, val onHead: Boolean) {
         var taken = false
         var patting = false
         var held = false
+        var lastX = x
+        var lastY = y
+        var lastT = t
+        var vx = 0f
+        var vy = 0f
     }
 
     private var press: Press? = null
+    private var lastTapAt = 0L
+    private var lastTapChibi: Chibi? = null
     private val slop = ViewConfiguration.get(context).scaledTouchSlop / density
     private val hold = Runnable {
         press?.let { p ->
+            val target = p.c ?: return@let
             if (!p.taken) {
                 p.taken = true
                 p.held = true
-                p.c.pickUp()
+                target.pickUp()
             }
         }
     }
@@ -344,24 +384,40 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         if (chibis.isEmpty()) return super.onTouchEvent(ev)
         val x = ev.x / density
         val y = ev.y / density
+        val now = SystemClock.uptimeMillis()
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 press = null
-                val c = chibis.filter { it.hit(x, y) }.maxByOrNull { it.y } ?: return false
-                parent?.requestDisallowInterceptTouchEvent(true)
-                val onHead = cfg.pat && y < c.headY() + c.h * 0.28f && c.state !in FLYING
-                press = Press(c, x, y, SystemClock.uptimeMillis(), onHead)
-                main.postDelayed(hold, 340)
+                val c = chibis.filter { it.hit(x, y) }.maxByOrNull { it.y }
+                if (c != null) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val onHead = cfg.pat && y < c.headY() + c.h * 0.28f && c.state !in FLYING
+                    press = Press(c, x, y, now, onHead)
+                    main.postDelayed(hold, 320)
+                } else {
+                    // Track empty stage tap so we can call the nearest chibi to hop there
+                    press = Press(null, x, y, now, false)
+                }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val p = press ?: return false
+                val target = p.c ?: return false
+                val dtSec = ((now - p.lastT).coerceAtLeast(1L)) / 1000f
+                val instVx = ((x - p.lastX) / dtSec).coerceIn(-900f, 900f)
+                val instVy = ((y - p.lastY) / dtSec).coerceIn(-900f, 900f)
+                p.vx = p.vx * 0.55f + instVx * 0.45f
+                p.vy = p.vy * 0.55f + instVy * 0.45f
+                p.lastX = x
+                p.lastY = y
+                p.lastT = now
+
                 if (p.taken) {
                     if (p.patting) {
-                        p.c.stroke(x)
+                        target.stroke(x)
                         fx.hand(x, y)
                     } else if (p.held) {
-                        p.c.drag(x, y)
+                        target.drag(x, y)
                     }
                     return true
                 }
@@ -370,7 +426,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                     main.removeCallbacks(hold)
                     p.taken = true
                     p.patting = true
-                    p.c.stroke(x)
+                    target.stroke(x)
                     fx.hand(x, y)
                     return true
                 }
@@ -378,8 +434,8 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                     main.removeCallbacks(hold)
                     p.taken = true
                     p.held = true
-                    p.c.pickUp()
-                    p.c.drag(x, y)
+                    target.pickUp()
+                    target.drag(x, y)
                 }
                 return true
             }
@@ -389,17 +445,35 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 press = null
                 main.removeCallbacks(hold)
                 val up = ev.actionMasked == MotionEvent.ACTION_UP
+                val target = p.c
+                if (target == null) {
+                    if (up && now - p.t < 320 && hypot(x - p.x, y - p.y) < 16f) {
+                        val mover = chibis.minByOrNull { hypot(it.x - x, it.y - y) }
+                        mover?.hopTo(x, y)
+                    }
+                    return true
+                }
                 if (p.patting) {
-                    p.c.endPat()
+                    target.endPat()
                     fx.hand(-1f, -1f)
                     return true
                 }
                 if (p.held) {
-                    p.c.letGo()
+                    target.letGo(p.vx, p.vy)
                     return true
                 }
-                if (up && SystemClock.uptimeMillis() - p.t < 360 && hypot(x - p.x, y - p.y) < 14f) {
-                    p.c.tapped()
+                if (up && now - p.t < 360 && hypot(x - p.x, y - p.y) < 14f) {
+                    if (lastTapChibi === target && now - lastTapAt < 420) {
+                        lastTapAt = 0L
+                        lastTapChibi = null
+                        target.dance()
+                        if (cfg.speech) fx.speak(DANCE_LINES.random()) { target.speechAnchor() }
+                        audio.playRandomVoice(cfg.soundMode)
+                    } else {
+                        lastTapAt = now
+                        lastTapChibi = target
+                        target.tapped()
+                    }
                     return true
                 }
                 return true
@@ -410,7 +484,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
     // ------------------------------------------------------------------ Chibi Actor
 
-    private inner class Chibi(val m: ChibiGlbHelper.Model, val index: Int) {
+    private inner class Chibi(val m: ChibiGlbHelper.Model, val index: Int, val total: Int) {
         var x = 0f
         var y = 0f
         var plat: Plat = ground
@@ -428,6 +502,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         private var hx1 = 0f
         private var arc = 0f
         private var dur = 1f
+        private var vx = 0f
         private var vy = 0f
 
         private var clip = -1
@@ -435,6 +510,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         private var once = false
         private var prevClip = -1
         private var prevT = 0f
+        private var prevOnce = false
         private var fade = 1f
 
         private var patOn = false
@@ -456,19 +532,26 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         }
 
         fun place() {
-            plat = (plats.filter { !it.ground }.ifEmpty { listOf(ground) }).random()
-            val span = max(1f, plat.r - plat.l - 60f)
-            x = plat.l + 30f + Math.random().toFloat() * span
+            val nonGround = plats.filter { !it.ground }
+            plat = if (nonGround.isNotEmpty()) {
+                nonGround[index % nonGround.size]
+            } else {
+                ground
+            }
+            val mg = margin()
+            val span = max(1f, plat.r - plat.l - 2 * mg)
+            val frac = if (total <= 1) 0.5f else (index + 0.5f) / total.toFloat()
+            x = (plat.l + mg + span * frac).coerceIn(plat.l + mg, max(plat.l + mg, plat.r - mg))
             y = plat.top
-            idle(SystemClock.uptimeMillis(), 800L + (Math.random() * 2000).toLong())
+            idle(SystemClock.uptimeMillis(), 700L + (Math.random() * 1800).toLong())
         }
 
         fun busy() = state in BUSY || patOn || patAmt > 0.05f || fade < 1f
 
         fun hit(px: Float, py: Float): Boolean {
-            val hw = max(w, h * 0.48f) * 0.68f
+            val hw = max(w, h * 0.48f) * 0.72f
             val bottom = y + if (state == SIT) h * (cfg.sitDepthPct / 100f) else 0f
-            return px > x - hw && px < x + hw && py > bottom - h * 1.08f && py < bottom + 14f
+            return px > x - hw && px < x + hw && py > bottom - h * 1.12f && py < bottom + 16f
         }
 
         fun headY(): Float = m.headScreenY() ?: (y - h * 0.85f)
@@ -479,6 +562,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             if (clip >= 0 && clip != c) {
                 prevClip = clip
                 prevT = clipT
+                prevOnce = once
                 fade = 0f
             }
             clip = c
@@ -492,23 +576,45 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             until = now + wait
         }
 
-        private fun margin() = max(w * 0.5f, 16f) + 6f
+        private fun margin() = max(w * 0.45f, 18f) + 6f
+
+        fun greet(otherX: Float) {
+            state = REACT
+            start = SystemClock.uptimeMillis()
+            face = if (abs(otherX - x) < 2f) 0f else sign(otherX - x) * 0.5f
+            play(if (m.react >= 0) m.react else m.idle, m.react < 0)
+        }
 
         fun forceHop() {
-            val now = SystemClock.uptimeMillis()
-            val mg = margin()
             val other = plats.filter { it != plat }.randomOrNull() ?: plat
+            val mg = margin()
             val t = (other.l + mg + Math.random().toFloat() * max(1f, other.r - other.l - 2 * mg))
-            val d = hypot(t - x, (other.top - y) * 1.3f)
+            hopToPlat(other, t)
+        }
+
+        fun hopTo(targetX: Float, targetY: Float) {
+            val dest = plats
+                .filter { targetX >= it.l - 12f && targetX <= it.r + 12f }
+                .minByOrNull { abs(it.top - targetY) } ?: ground
+            val mg = margin()
+            val txClamped = targetX.coerceIn(dest.l + mg, max(dest.l + mg, dest.r - mg))
+            hopToPlat(dest, txClamped)
+            fx.emote(ChibiFxView.EMOTE_NOTE) { speechAnchor() }
+            wake()
+        }
+
+        private fun hopToPlat(dest: Plat, targetX: Float) {
+            val now = SystemClock.uptimeMillis()
+            val d = hypot(targetX - x, (dest.top - y) * 1.3f)
             state = HOP
             start = now
             hx0 = x
             hy0 = y
-            hx1 = t
-            plat = other
-            arc = max(0f, hy0 - other.top) + max(36f, h * 0.38f)
-            dur = 450f + d * 1.05f
-            face = if (abs(t - x) < 1f) 0f else sign(t - x) * HALF_PI
+            hx1 = targetX
+            plat = dest
+            arc = max(0f, hy0 - dest.top) + max(36f, h * 0.38f)
+            dur = (420f + d * 1.05f).coerceAtMost(1100f)
+            face = if (abs(targetX - x) < 1f) 0f else sign(targetX - x) * HALF_PI
             audio.playHop(cfg.soundMode)
             play(if (m.hop >= 0) m.hop else m.walk, m.hop < 0)
         }
@@ -532,22 +638,12 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                     Triple(p, t, hypot(t - x, (p.top - y) * 1.3f))
                 }.sortedBy { it.third }.take(3)
                 if (near.isNotEmpty()) {
-                    val (p, t, d) = near.random()
-                    state = HOP
-                    start = now
-                    hx0 = x
-                    hy0 = y
-                    hx1 = t
-                    plat = p
-                    arc = max(0f, hy0 - p.top) + max(32f, h * 0.36f)
-                    dur = 450f + d * 1.1f
-                    face = if (abs(t - x) < 1f) 0f else sign(t - x) * HALF_PI
-                    audio.playHop(cfg.soundMode)
-                    play(if (m.hop >= 0) m.hop else m.walk, m.hop < 0)
+                    val (p, t, _) = near.random()
+                    hopToPlat(p, t)
                     return
                 }
             }
-            if (cfg.acts && m.acts.isNotEmpty() && r < 0.72) {
+            if (cfg.acts && m.acts.isNotEmpty() && r < 0.74) {
                 state = ACT
                 start = now
                 face = 0f
@@ -563,13 +659,14 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             until = now + 3500L
         }
 
-        fun fallFrom(px: Float, py: Float) {
+        fun fallFrom(px: Float, py: Float, throwVx: Float = 0f, throwVy: Float = 0f) {
             plat = landing(px, py)
             val mg = margin()
-            x = px.coerceIn(plat.l + mg, max(plat.l + mg, plat.r - mg))
+            x = px.coerceIn(mg, max(mg, screenW - mg))
             y = py
             state = DROP
-            vy = 0f
+            vx = throwVx
+            vy = throwVy
             play(m.idle, true)
         }
 
@@ -589,20 +686,28 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             dragY = py
         }
 
-        fun letGo() {
-            fallFrom(x, y)
+        fun letGo(throwVx: Float, throwVy: Float) {
+            fallFrom(x, y, throwVx.coerceIn(-650f, 650f), throwVy.coerceIn(-650f, 250f))
+        }
+
+        fun dance() {
+            if (state == HELD) return
+            val clipIdx = m.acts.randomOrNull() ?: if (m.react >= 0) m.react else m.idle
+            state = ACT
+            start = SystemClock.uptimeMillis()
+            face = 0f
+            play(clipIdx, false)
+            fx.emote(ChibiFxView.EMOTE_HEART) { speechAnchor() }
+            wake()
         }
 
         fun tapped() {
-            if (state == HELD || state == TAP) return
-            if (m.tap < 0) {
-                gifted(ChibiFxView.EMOTE_NOTE)
-                return
-            }
+            if (state == HELD) return
+            val clipIdx = if (m.tap >= 0) m.tap else if (m.react >= 0) m.react else m.idle
             state = TAP
             start = SystemClock.uptimeMillis()
             face = 0f
-            play(m.tap, false)
+            play(clipIdx, false)
             fx.emote(ChibiFxView.EMOTE_WOW) { speechAnchor() }
             if (cfg.speech) fx.speak(TAP_LINES.random()) { speechAnchor() }
             audio.playRandomVoice(cfg.soundMode)
@@ -663,11 +768,23 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                     y += (dragY + h * 0.55f - y) * min(1f, dt * 18f)
                 }
                 DROP -> {
+                    val mg = margin()
+                    x += vx * dt
+                    vx *= max(0f, 1f - 2.5f * dt)
+                    if (x < mg) {
+                        x = mg
+                        vx = abs(vx) * 0.65f
+                    } else if (x > screenW - mg) {
+                        x = screenW - mg
+                        vx = -abs(vx) * 0.65f
+                    }
                     vy += 2600f * dt
                     y += vy * dt
+                    plat = landing(x, y - 4f)
                     if (y >= plat.top) {
                         y = plat.top
-                        idle(now, 2200L)
+                        x = x.coerceIn(plat.l + mg, max(plat.l + mg, plat.r - mg))
+                        idle(now, 2000L)
                         fx.emote(ChibiFxView.EMOTE_SWEAT) { speechAnchor() }
                         audio.playLand(cfg.soundMode)
                     }
@@ -696,17 +813,16 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                     idle(now)
                     if (Math.random() < 0.5) fx.emote(ChibiFxView.EMOTE_NOTE) { speechAnchor() }
                 }
-                TAP -> if (now > start + m.duration(m.tap) * 1000f + 1200f) {
+                TAP -> if (now > start + min(m.duration(clip) * 1000f, 3200f)) {
                     idle(now)
-                    fx.emote(ChibiFxView.EMOTE_SWEAT) { speechAnchor() }
                 }
-                REACT, ACT -> if (now > start + min(m.duration(clip) * 1000f, if (state == ACT) 8000f else 5000f)) {
+                REACT, ACT -> if (now > start + min(m.duration(clip) * 1000f, if (state == ACT) 5000f else 3600f)) {
                     idle(now)
                 }
                 IDLE -> if (now > until && !patOn && patAmt < 0.05f) next(now)
             }
 
-            val want = if (state == WALK || state == HOP) face else 0f
+            val want = if (state == WALK || state == HOP || state == REACT) face else 0f
             var d = want - turn
             d = atan2(sin(d), cos(d))
             turn += d * min(1f, dt * 8f)
@@ -715,9 +831,11 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             clipT += dt
             val t = if (once) min(clipT, len) else clipT % len
             if (fade < 1f) {
-                fade = min(1f, fade + dt / 0.25f)
+                fade = min(1f, fade + dt / 0.18f)
                 prevT += dt
             }
+            val prevLen = m.duration(prevClip).coerceAtLeast(0.05f)
+            val pt = if (prevOnce) min(prevT, prevLen) else prevT % prevLen
 
             patAmt += ((if (patOn) 1f else 0f) - patAmt) * min(1f, dt * (if (patOn) 8f else 4f))
             patOffNow += (patOff - patOffNow) * min(1f, dt * 10f)
@@ -732,7 +850,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 clip = clip,
                 t = t,
                 prev = prevClip.takeIf { fade < 1f } ?: -1,
-                prevT = prevT % m.duration(prevClip).coerceAtLeast(0.05f),
+                prevT = pt,
                 fade = fade,
                 pitch = pitch,
                 roll = roll,
@@ -837,6 +955,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 return null
             }
             resources.loadResources(asset)
+            resources.evictResourceData()
             asset.releaseSourceData()
             scene.addEntities(asset.entities)
             return ChibiGlbHelper.Model(engine, asset, name)
@@ -898,21 +1017,33 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         private const val DROP = 8
         private val BUSY = setOf(WALK, HOP, HELD, DROP)
         private val FLYING = setOf(HOP, HELD, DROP)
-        private const val TILT = 0.30f
+        private const val TILT = 0.28f
         private const val HALF_PI = (Math.PI / 2).toFloat()
 
         private val CUTE_LINES = listOf(
             "Everything looks super peaceful today!",
             "Need a quick break, Sensei?",
-            "Try patting my head or dragging me around~",
+            "Tap anywhere to make me hop over~",
             "BlueOS Chibi Companion standing by!",
-            "Ready for today's tasks!",
+            "Double-tap me for a dance!",
         )
 
         private val TAP_LINES = listOf(
-            "Wah! That startled me!",
-            "Hey~ stop poking!",
-            "Yes, yes, I'm listening!",
+            "Hehe~ yes Sensei?",
+            "Ready whenever you are!",
+            "Whoa, that tickles!",
+        )
+
+        private val DANCE_LINES = listOf(
+            "Ta-da~! Look at this move!",
+            "Yay~ let's celebrate!",
+            "Watch closely, Sensei~!",
+        )
+
+        private val BANTER_LINES = listOf(
+            "Hey~ how's patrol going?",
+            "Let's hang out together!",
+            "Sensei is watching us~",
         )
 
         init {

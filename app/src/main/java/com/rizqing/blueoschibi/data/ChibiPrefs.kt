@@ -2,10 +2,13 @@ package com.rizqing.blueoschibi.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.util.zip.ZipInputStream
+import kotlin.math.max
 
 data class ChibiConfig(
     val overlayEnabled: Boolean = false,
@@ -19,8 +22,13 @@ data class ChibiConfig(
     val sitDepthPct: Int = 28,
     val idleFps: Int = 30,
     val soundMode: Int = 2, // 0=off, 1=sfx only, 2=sfx+voice
-    val themeMode: Int = 3, // 0=System,1=Light,2=Dark,3=MonetSystem,4=MonetLight,5=MonetDark
-    val seedColorIndex: Int = 1,
+    val appearanceMode: Int = 0, // 0=System, 1=Light, 2=Dark
+    val monetEnabled: Boolean = true,
+    val monetStyleIndex: Int = 0, // 0=TonalSpot, 1=Vibrant, 2=Expressive, 3=Content, 4=Neutral, 5=Rainbow, 6=Fidelity, 7=Monochrome
+    val monetSpec2025: Boolean = true,
+    val seedColorIndex: Int = 0, // 0=Wallpaper Dynamic, 1..8=Accent Swatches
+    val aboutBannerPath: String = "",
+    val aboutBannerVersion: Long = 0L,
     val useBuiltInSample: Boolean = true,
     val hiddenModels: Set<String> = emptySet(),
 )
@@ -53,9 +61,22 @@ object ChibiPrefs {
     fun voiceDir(ctx: Context): File =
         File(ctx.applicationContext.filesDir, "voices").apply { mkdirs() }
 
+    fun bannerFile(ctx: Context): File =
+        File(ctx.applicationContext.filesDir, "about_banner.jpg")
+
     fun load(ctx: Context): ChibiConfig {
         val p = prefs(ctx)
         val hidden = p.getStringSet("hidden_models", emptySet())?.toSet() ?: emptySet()
+        // Migrate legacy theme_mode if appearance_mode wasn't written yet
+        val legacyMode = p.getInt("theme_mode", 3)
+        val defaultAppearance = when (legacyMode) {
+            1, 4 -> 1
+            2, 5 -> 2
+            else -> 0
+        }
+        val defaultMonet = legacyMode >= 3
+        val savedBanner = p.getString("about_banner_path", "") ?: ""
+        val bannerExists = savedBanner.isNotEmpty() && File(savedBanner).isFile
         return ChibiConfig(
             overlayEnabled = p.getBoolean("overlay_enabled", false),
             walk = p.getBoolean("walk", true),
@@ -68,8 +89,13 @@ object ChibiPrefs {
             sitDepthPct = p.getInt("sit_depth_pct", 28).coerceIn(0, 60),
             idleFps = p.getInt("idle_fps", 30),
             soundMode = p.getInt("sound_mode", 2).coerceIn(0, 2),
-            themeMode = p.getInt("theme_mode", 3).coerceIn(0, 5),
-            seedColorIndex = p.getInt("seed_color_index", 1).coerceIn(0, 7),
+            appearanceMode = p.getInt("appearance_mode", defaultAppearance).coerceIn(0, 2),
+            monetEnabled = p.getBoolean("monet_enabled", defaultMonet),
+            monetStyleIndex = p.getInt("monet_style_index", 0).coerceIn(0, 7),
+            monetSpec2025 = p.getBoolean("monet_spec_2025", true),
+            seedColorIndex = p.getInt("seed_color_index", 0).coerceIn(0, 8),
+            aboutBannerPath = if (bannerExists) savedBanner else "",
+            aboutBannerVersion = p.getLong("about_banner_version", 0L),
             useBuiltInSample = p.getBoolean("use_builtin_sample", true),
             hiddenModels = hidden,
         )
@@ -89,8 +115,13 @@ object ChibiPrefs {
             .putInt("sit_depth_pct", next.sitDepthPct)
             .putInt("idle_fps", next.idleFps)
             .putInt("sound_mode", next.soundMode)
-            .putInt("theme_mode", next.themeMode)
+            .putInt("appearance_mode", next.appearanceMode)
+            .putBoolean("monet_enabled", next.monetEnabled)
+            .putInt("monet_style_index", next.monetStyleIndex)
+            .putBoolean("monet_spec_2025", next.monetSpec2025)
             .putInt("seed_color_index", next.seedColorIndex)
+            .putString("about_banner_path", next.aboutBannerPath)
+            .putLong("about_banner_version", next.aboutBannerVersion)
             .putBoolean("use_builtin_sample", next.useBuiltInSample)
             .putStringSet("hidden_models", next.hiddenModels)
             .apply()
@@ -103,6 +134,38 @@ object ChibiPrefs {
 
     fun unregisterListener(ctx: Context, listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs(ctx).unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun saveAboutBanner(ctx: Context, uri: Uri): ChibiConfig? {
+        val raw = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        var sample = 1
+        val maxDim = max(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxDim / sample > 1600) sample *= 2
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return null
+        val out = bannerFile(ctx)
+        out.outputStream().use { fos ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+        }
+        bmp.recycle()
+        return update(ctx) {
+            it.copy(
+                aboutBannerPath = out.absolutePath,
+                aboutBannerVersion = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun clearAboutBanner(ctx: Context): ChibiConfig {
+        bannerFile(ctx).delete()
+        return update(ctx) {
+            it.copy(aboutBannerPath = "", aboutBannerVersion = System.currentTimeMillis())
+        }
     }
 
     fun listModels(ctx: Context): List<ChibiModelEntry> {
@@ -209,7 +272,6 @@ object ChibiPrefs {
                     }
                 }
                 else -> {
-                    // Check magic bytes for GLB ("glTF")
                     val bytes = input.readBytes()
                     if (bytes.size >= 4 &&
                         bytes[0] == 'g'.code.toByte() &&

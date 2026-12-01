@@ -4,30 +4,28 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import com.rizqing.blueoschibi.data.ChibiConfig
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.ThemeColorSpec
 import io.github.suqi8.coui.kmp.theme.ThemeController
 import io.github.suqi8.coui.kmp.theme.ThemePaletteStyle
 
-enum class CouiColorMode(val label: String, val isMonet: Boolean) {
-    System("System", false),
-    Light("Light", false),
-    Dark("Dark", false),
-    MonetSystem("Monet System", true),
-    MonetLight("Monet Light", true),
-    MonetDark("Monet Dark", true),
-    ;
+val AppearanceModeLabels = listOf("Follow System", "Light", "Dark")
 
-    fun isDark(systemDark: Boolean): Boolean = when (this) {
-        Light, MonetLight -> false
-        Dark, MonetDark -> true
-        System, MonetSystem -> systemDark
-    }
-}
+val MonetPaletteStyles = listOf(
+    "Tonal Spot (ColorOS)" to ThemePaletteStyle.TonalSpot,
+    "Vibrant" to ThemePaletteStyle.Vibrant,
+    "Expressive" to ThemePaletteStyle.Expressive,
+    "Content" to ThemePaletteStyle.Content,
+    "Neutral" to ThemePaletteStyle.Neutral,
+    "Rainbow" to ThemePaletteStyle.Rainbow,
+    "Fidelity" to ThemePaletteStyle.Fidelity,
+    "Monochrome" to ThemePaletteStyle.Monochrome,
+)
 
 val SeedColors = listOf(
-    "System Default" to null,
+    "Wallpaper Dynamic" to null,
     "Blue Archive Sky" to Color(0xFF128AFA),
     "ColorOS Blue" to Color(0xFF3482FF),
     "Arona Cyan" to Color(0xFF00BCD4),
@@ -35,46 +33,48 @@ val SeedColors = listOf(
     "Sakura Pink" to Color(0xFFE91E63),
     "Emerald" to Color(0xFF36D167),
     "Amber" to Color(0xFFFFB21D),
+    "Crimson" to Color(0xFFE53935),
 )
 
 @Composable
 fun BlueOSChibiTheme(
-    themeModeIndex: Int,
-    seedColorIndex: Int,
+    config: ChibiConfig,
     content: @Composable () -> Unit,
 ) {
-    val mode = CouiColorMode.entries.getOrNull(themeModeIndex) ?: CouiColorMode.MonetSystem
-    val seed = SeedColors.getOrNull(seedColorIndex)?.second
-    val controller = remember(mode, seed) {
-        when (mode) {
-            CouiColorMode.System -> ThemeController(ColorSchemeMode.System)
-            CouiColorMode.Light -> ThemeController(ColorSchemeMode.Light)
-            CouiColorMode.Dark -> ThemeController(ColorSchemeMode.Dark)
-            CouiColorMode.MonetSystem -> ThemeController(
-                ColorSchemeMode.MonetSystem,
+    val schemeMode = when {
+        config.monetEnabled -> when (config.appearanceMode) {
+            1 -> ColorSchemeMode.MonetLight
+            2 -> ColorSchemeMode.MonetDark
+            else -> ColorSchemeMode.MonetSystem
+        }
+        else -> when (config.appearanceMode) {
+            1 -> ColorSchemeMode.Light
+            2 -> ColorSchemeMode.Dark
+            else -> ColorSchemeMode.System
+        }
+    }
+    val seed = SeedColors.getOrNull(config.seedColorIndex)?.second
+    val style = MonetPaletteStyles.getOrNull(config.monetStyleIndex)?.second ?: ThemePaletteStyle.TonalSpot
+    val spec = if (config.monetSpec2025) ThemeColorSpec.Spec2025 else ThemeColorSpec.Spec2021
+
+    val controller = remember(schemeMode, seed, style, spec) {
+        if (config.monetEnabled) {
+            ThemeController(
+                colorSchemeMode = schemeMode,
                 keyColor = seed,
-                colorSpec = ThemeColorSpec.Spec2021,
-                paletteStyle = ThemePaletteStyle.Content,
+                colorSpec = spec,
+                paletteStyle = style,
             )
-            CouiColorMode.MonetLight -> ThemeController(
-                ColorSchemeMode.MonetLight,
-                keyColor = seed,
-                colorSpec = ThemeColorSpec.Spec2021,
-                paletteStyle = ThemePaletteStyle.Content,
-            )
-            CouiColorMode.MonetDark -> ThemeController(
-                ColorSchemeMode.MonetDark,
-                keyColor = seed,
-                colorSpec = ThemeColorSpec.Spec2021,
-                paletteStyle = ThemePaletteStyle.Content,
-            )
+        } else {
+            ThemeController(colorSchemeMode = schemeMode)
         }
     }
     COUITheme(controller = controller, content = content)
 }
 
 @Composable
-fun isThemeDark(themeModeIndex: Int): Boolean {
-    val mode = CouiColorMode.entries.getOrNull(themeModeIndex) ?: CouiColorMode.MonetSystem
-    return mode.isDark(isSystemInDarkTheme())
+fun isThemeDark(config: ChibiConfig): Boolean = when (config.appearanceMode) {
+    1 -> false
+    2 -> true
+    else -> isSystemInDarkTheme()
 }
