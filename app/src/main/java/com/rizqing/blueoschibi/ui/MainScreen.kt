@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,7 +84,10 @@ import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiModelEntry
 import com.rizqing.blueoschibi.data.ChibiPrefs
 import com.rizqing.blueoschibi.data.HomeGridPresets
+import com.rizqing.blueoschibi.data.OtaReleaseInfo
+import com.rizqing.blueoschibi.data.RemoteChibiModel
 import com.rizqing.blueoschibi.data.RenderQualityLabels
+import com.rizqing.blueoschibi.data.RepoHelper
 import com.rizqing.blueoschibi.overlay.ChibiOverlayService
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.COUIScrollBehavior
@@ -100,6 +104,7 @@ import io.github.suqi8.coui.kmp.basic.Scaffold
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
+import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TopAppBar
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Delete
@@ -557,6 +562,11 @@ fun MainScreen(
                 onImportClick = {
                     importLauncher.launch(arrayOf("*/*"))
                 },
+                onOpenUrl = openUrl,
+                onModelDownloaded = { msg ->
+                    statusBanner = msg
+                    refreshInventory()
+                },
                 onToggleModel = { id, enabled ->
                     ChibiPrefs.toggleModel(context, id, enabled)
                     onConfigChange(ChibiPrefs.load(context))
@@ -802,10 +812,29 @@ private fun CharactersTab(
     voiceCount: Int,
     statusBanner: String?,
     onImportClick: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onModelDownloaded: (String) -> Unit,
     onToggleModel: (String, Boolean) -> Unit,
     onDeleteModel: (String) -> Unit,
     onClearVoices: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showRepo by remember { mutableStateOf(false) }
+    var loadingRepo by remember { mutableStateOf(false) }
+    var repoError by remember { mutableStateOf<String?>(null) }
+    var remoteModels by remember { mutableStateOf<List<RemoteChibiModel>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var downloadingFile by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+
+    val existingNames = remember(models) { models.mapNotNull { it.file?.name }.toSet() }
+    val filteredRemote = remember(remoteModels, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        val list = if (q.isEmpty()) remoteModels else remoteModels.filter { it.displayName.lowercase().contains(q) }
+        list.take(40)
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -836,14 +865,120 @@ private fun CharactersTab(
         }
 
         item {
-            PreferenceCategory(title = "Import Assets")
+            PreferenceCategory(title = "Import & Model Store")
             CardListGroup {
                 item {
                     ArrowPreference(
-                        title = "Import .glb / .zip / Audio",
-                        summary = "Add skinned chibis or voice packs",
+                        title = "Import Local .glb / .zip / Audio",
+                        summary = "Add skinned chibis or voice packs from device",
                         onClick = onImportClick,
                     )
+                }
+                item {
+                    ArrowPreference(
+                        title = if (showRepo) "Hide BlueArchiveModels Store" else "Browse BlueArchiveModels (GitHub)",
+                        summary = if (remoteModels.isNotEmpty()) {
+                            "${remoteModels.size} models available • Tap to ${if (showRepo) "collapse" else "browse"}"
+                        } else {
+                            "Download chibis straight from lihaohong6/BlueArchiveModels"
+                        },
+                        onClick = {
+                            showRepo = !showRepo
+                            if (showRepo && remoteModels.isEmpty() && !loadingRepo) {
+                                loadingRepo = true
+                                repoError = null
+                                scope.launch {
+                                    RepoHelper.fetchBlueArchiveModels()
+                                        .onSuccess { remoteModels = it }
+                                        .onFailure { repoError = it.message ?: "Failed loading models" }
+                                    loadingRepo = false
+                                }
+                            }
+                        },
+                    )
+                }
+                item {
+                    ArrowPreference(
+                        title = "Open BlueArchiveModels Link",
+                        summary = RepoHelper.MODELS_REPO_URL,
+                        onClick = { onOpenUrl(RepoHelper.MODELS_REPO_URL) },
+                    )
+                }
+            }
+        }
+
+        if (showRepo) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    TextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = "Search character (e.g. Arisu, Hoshino, Shiroko)",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        showClearButton = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    when {
+                        loadingRepo -> Text(
+                            text = "Fetching model list from GitHub...",
+                            fontSize = 12.5.sp,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                        repoError != null -> Text(
+                            text = "Error: $repoError",
+                            fontSize = 12.5.sp,
+                            color = COUITheme.colorScheme.error,
+                        )
+                        else -> Text(
+                            text = "Showing ${filteredRemote.size} of ${remoteModels.size} models",
+                            fontSize = 12.sp,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                    }
+                }
+            }
+
+            if (filteredRemote.isNotEmpty()) {
+                item {
+                    CardListGroup {
+                        filteredRemote.forEach { rm ->
+                            item(key = "remote_${rm.fileName}") {
+                                val mb = String.format("%.1f MB", rm.sizeBytes / (1024f * 1024f))
+                                val safeName = rm.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                val alreadyInstalled = safeName in existingNames
+                                val isDl = downloadingFile == rm.fileName
+                                ArrowPreference(
+                                    title = rm.displayName,
+                                    summary = when {
+                                        isDl -> "Downloading... $downloadProgress%"
+                                        alreadyInstalled -> "$mb • Downloaded"
+                                        else -> "$mb • Tap to download"
+                                    },
+                                    onClick = {
+                                        if (downloadingFile == null) {
+                                            downloadingFile = rm.fileName
+                                            downloadProgress = 0
+                                            scope.launch {
+                                                RepoHelper.downloadModel(context, rm) { p ->
+                                                    downloadProgress = (p * 100f).roundToInt()
+                                                }.onSuccess {
+                                                    onModelDownloaded("Downloaded ${rm.displayName}")
+                                                }.onFailure {
+                                                    onModelDownloaded("Download failed: ${it.message}")
+                                                }
+                                                downloadingFile = null
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1267,6 +1402,15 @@ private fun AboutTab(
     onResetBanner: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var otaChecking by remember { mutableStateOf(false) }
+    var otaStatus by remember { mutableStateOf("Tap to check rizqingmy/blueos-chibi-coui releases") }
+    var otaRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+    var otaDownloading by remember { mutableStateOf(false) }
+    var otaProgress by remember { mutableIntStateOf(0) }
+    var otaApkFile by remember { mutableStateOf<File?>(null) }
+
     val bannerBitmap = remember(config.aboutBannerPath, config.aboutBannerVersion) {
         val f = config.aboutBannerPath.takeIf { it.isNotEmpty() }?.let(::File)
         if (f != null && f.isFile) {
@@ -1487,6 +1631,101 @@ private fun AboutTab(
                     detail = "${models.size} model(s) • $voiceCount voice(s)",
                     modifier = Modifier.weight(1f),
                 )
+            }
+        }
+
+        item {
+            PreferenceCategory(title = "Software Update (OTA)")
+            CardListGroup {
+                item {
+                    ArrowPreference(
+                        title = if (otaChecking) "Checking GitHub Releases..." else "Check for Updates",
+                        summary = otaStatus,
+                        onClick = {
+                            if (!otaChecking && !otaDownloading) {
+                                otaChecking = true
+                                otaStatus = "Checking rizqingmy/blueos-chibi-coui..."
+                                scope.launch {
+                                    RepoHelper.checkLatestOta()
+                                        .onSuccess { rel ->
+                                            otaRelease = rel
+                                            otaStatus = when {
+                                                rel == null -> "No release published yet • Current: v${BuildConfig.VERSION_NAME}"
+                                                rel.isUpdateAvailable -> "Update available: ${rel.tagName} (${rel.title})"
+                                                else -> "Up to date (${rel.tagName})"
+                                            }
+                                        }
+                                        .onFailure {
+                                            otaStatus = "Update check failed: ${it.message}"
+                                        }
+                                    otaChecking = false
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            val rel = otaRelease
+            if (rel != null && rel.isUpdateAvailable) {
+                Spacer(Modifier.height(10.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        text = "${rel.title} (${rel.tagName})",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = COUITheme.colorScheme.labelPrimary,
+                    )
+                    if (rel.notes.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = rel.notes,
+                            fontSize = 12.5.sp,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val readyApk = otaApkFile
+                    TextButton(
+                        text = when {
+                            otaDownloading -> "Downloading Update... $otaProgress%"
+                            readyApk != null && readyApk.isFile -> "Install ${rel.tagName}"
+                            rel.apkUrl.isNotBlank() -> {
+                                val mb = String.format("%.1f MB", rel.apkSizeBytes / (1024f * 1024f))
+                                "Download & Install ($mb)"
+                            }
+                            else -> "Open Release Page"
+                        },
+                        onClick = {
+                            if (otaDownloading) return@TextButton
+                            if (readyApk != null && readyApk.isFile) {
+                                RepoHelper.launchApkInstaller(context, readyApk)
+                            } else if (rel.apkUrl.isNotBlank()) {
+                                otaDownloading = true
+                                otaProgress = 0
+                                scope.launch {
+                                    RepoHelper.downloadOtaApk(context, rel) { p ->
+                                        otaProgress = (p * 100f).roundToInt()
+                                    }.onSuccess { apk ->
+                                        otaApkFile = apk
+                                        RepoHelper.launchApkInstaller(context, apk)
+                                    }.onFailure {
+                                        otaStatus = "Download failed: ${it.message}"
+                                    }
+                                    otaDownloading = false
+                                }
+                            } else {
+                                onOpenUrl(rel.htmlUrl)
+                            }
+                        },
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
 

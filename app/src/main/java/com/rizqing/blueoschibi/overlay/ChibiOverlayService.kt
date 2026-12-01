@@ -525,6 +525,9 @@ class ChibiOverlayService : Service() {
             isOpaque = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        private val visualRoot = FrameLayout(this@ChibiOverlayService).apply {
+            addView(texture, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
         private val visualLp: WindowManager.LayoutParams
 
         // Separate invisible adjustable touch target centered over the chibi
@@ -676,7 +679,7 @@ class ChibiOverlayService : Service() {
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
             }
-            wm.addView(texture, visualLp)
+            wm.addView(visualRoot, visualLp)
             wm.addView(touchTarget, touchLp)
             syncWindowPosition()
 
@@ -744,9 +747,6 @@ class ChibiOverlayService : Service() {
             view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
                 enabled = high
                 sampleCount = if (high) 4 else 1
-            }
-            view.renderQuality = view.renderQuality.apply {
-                hdrColorBuffer = if (high) com.google.android.filament.View.QualityLevel.MEDIUM else com.google.android.filament.View.QualityLevel.LOW
             }
             vpW = 0
             vpH = 0
@@ -840,7 +840,7 @@ class ChibiOverlayService : Service() {
                 lastVisW = winW
                 lastVisH = winH
                 try {
-                    wm.updateViewLayout(texture, visualLp)
+                    if (visualRoot.isAttachedToWindow) wm.updateViewLayout(visualRoot, visualLp)
                 } catch (_: Exception) {
                 }
             }
@@ -1221,7 +1221,7 @@ class ChibiOverlayService : Service() {
         fun destroy() {
             main.removeCallbacks(holdRun)
             try {
-                if (texture.isAttachedToWindow) wm.removeView(texture)
+                if (visualRoot.isAttachedToWindow) wm.removeView(visualRoot)
             } catch (_: Exception) {
             }
             try {

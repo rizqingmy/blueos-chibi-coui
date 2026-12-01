@@ -264,15 +264,13 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         gl = null
     }
 
-    private lateinit var frame: Choreographer.FrameCallback
     private val delayedTick: Runnable = Runnable {
         if (running && !destroyed && chibis.isNotEmpty()) {
             Choreographer.getInstance().postFrameCallback(frame)
         }
     }
 
-    init {
-        frame = object : Choreographer.FrameCallback {
+    private val frame: Choreographer.FrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(nanos: Long) {
             if (!running || destroyed || chibis.isEmpty()) {
                 running = false
@@ -319,7 +317,6 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 }
             }
         }
-    }
     }
 
     private fun checkBanter(now: Long) {
@@ -984,9 +981,6 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
                 enabled = high
                 sampleCount = if (high) 4 else 1
-            }
-            view.renderQuality = view.renderQuality.apply {
-                hdrColorBuffer = if (high) com.google.android.filament.View.QualityLevel.MEDIUM else com.google.android.filament.View.QualityLevel.LOW
             }
             vpW = 0
             vpH = 0

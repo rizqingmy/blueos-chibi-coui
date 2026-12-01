@@ -1,0 +1,252 @@
+package com.rizqing.blueoschibi.data
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.rizqing.blueoschibi.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class RemoteChibiModel(
+    val displayName: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val downloadUrl: String,
+)
+
+data class OtaReleaseInfo(
+    val tagName: String,
+    val title: String,
+    val notes: String,
+    val apkName: String,
+    val apkUrl: String,
+    val apkSizeBytes: Long,
+    val htmlUrl: String,
+    val isUpdateAvailable: Boolean,
+)
+
+object RepoHelper {
+    const val MODELS_REPO_URL = "https://github.com/lihaohong6/BlueArchiveModels"
+    private const val MODELS_API = "https://api.github.com/repos/lihaohong6/BlueArchiveModels/contents"
+    private const val RELEASES_LATEST_API = "https://api.github.com/repos/rizqingmy/blueos-chibi-coui/releases/latest"
+    private const val RELEASES_LIST_API = "https://api.github.com/repos/rizqingmy/blueos-chibi-coui/releases?per_page=1"
+
+    private fun openGet(url: String): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "BACompanion/${BuildConfig.VERSION_NAME}")
+        }
+
+    suspend fun fetchBlueArchiveModels(): Result<List<RemoteChibiModel>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = openGet(MODELS_API)
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) error("GitHub returned HTTP $code")
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONArray(body)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        if (obj.optString("type") != "file") continue
+                        val name = obj.optString("name")
+                        if (!name.endsWith(".glb", ignoreCase = true)) continue
+                        val dl = obj.optString("download_url")
+                        if (dl.isBlank()) continue
+                        add(
+                            RemoteChibiModel(
+                                displayName = name.removeSuffix(".glb").replace('_', ' '),
+                                fileName = name,
+                                sizeBytes = obj.optLong("size", 0L),
+                                downloadUrl = dl,
+                            ),
+                        )
+                    }
+                }.sortedBy { it.displayName.lowercase() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun downloadModel(
+        ctx: Context,
+        model: RemoteChibiModel,
+        onProgress: (Float) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeName = model.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val dest = File(ChibiPrefs.chibiDir(ctx), safeName)
+            val tmp = File(ChibiPrefs.chibiDir(ctx), "$safeName.part")
+            val conn = openGet(model.downloadUrl)
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) error("Download failed (HTTP $code)")
+                val total = conn.contentLengthLong.takeIf { it > 0L } ?: model.sizeBytes
+                var copied = 0L
+                conn.inputStream.use { input ->
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            copied += n
+                            if (total > 0L) onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                onProgress(1f)
+                dest
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun checkLatestOta(): Result<OtaReleaseInfo?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val relJson = fetchReleaseJson(RELEASES_LATEST_API) ?: fetchFirstReleaseFromList() ?: return@runCatching null
+            val tag = relJson.optString("tag_name")
+            if (tag.isBlank()) return@runCatching null
+            val assets = relJson.optJSONArray("assets") ?: JSONArray()
+            var apkName = ""
+            var apkUrl = ""
+            var apkSize = 0L
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                val name = a.optString("name")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkName = name
+                    apkUrl = a.optString("browser_download_url")
+                    apkSize = a.optLong("size", 0L)
+                    break
+                }
+            }
+            OtaReleaseInfo(
+                tagName = tag,
+                title = relJson.optString("name").ifBlank { tag },
+                notes = relJson.optString("body").trim(),
+                apkName = apkName,
+                apkUrl = apkUrl,
+                apkSizeBytes = apkSize,
+                htmlUrl = relJson.optString("html_url", "https://github.com/rizqingmy/blueos-chibi-coui/releases"),
+                isUpdateAvailable = isNewerVersion(tag, BuildConfig.VERSION_NAME),
+            )
+        }
+    }
+
+    private fun fetchReleaseJson(url: String): JSONObject? {
+        val conn = openGet(url)
+        return try {
+            if (conn.responseCode == 404) return null
+            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+            JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchFirstReleaseFromList(): JSONObject? {
+        val conn = openGet(RELEASES_LIST_API)
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            if (arr.length() > 0) arr.getJSONObject(0) else null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
+        val rParts = remoteTag.trimStart('v', 'V').split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val cParts = currentVersion.trimStart('v', 'V').split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val maxLen = maxOf(rParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val r = rParts.getOrElse(i) { 0 }
+            val c = cParts.getOrElse(i) { 0 }
+            if (r != c) return r > c
+        }
+        return false
+    }
+
+    suspend fun downloadOtaApk(
+        ctx: Context,
+        release: OtaReleaseInfo,
+        onProgress: (Float) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (release.apkUrl.isBlank()) error("No APK asset attached to ${release.tagName}")
+            val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+            val outApk = File(dir, "BACompanion-${release.tagName}.apk")
+            val tmp = File(dir, "update.apk.part")
+            val conn = openGet(release.apkUrl)
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) error("APK download failed (HTTP $code)")
+                val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
+                var copied = 0L
+                conn.inputStream.use { input ->
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            copied += n
+                            if (total > 0L) onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+                if (outApk.exists()) outApk.delete()
+                if (!tmp.renameTo(outApk)) {
+                    tmp.copyTo(outApk, overwrite = true)
+                    tmp.delete()
+                }
+                onProgress(1f)
+                outApk
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    fun launchApkInstaller(ctx: Context, apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.packageManager.canRequestPackageInstalls()) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${ctx.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(permIntent)
+            return
+        }
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apkFile)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(installIntent)
+    }
+}
