@@ -72,7 +72,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     private var loadedSig = ""
     private var running = false
     private var destroyed = false
-    private var lastFrameNanos = 0L
+    private var lastFrame = 0L
     private var lastDraw = 0L
     private var nextAutoTalk = 0L
     private var nextBanter = 0L
@@ -249,7 +249,6 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
     private fun clear() {
         running = false
-        main.removeCallbacks(delayedTick)
         Choreographer.getInstance().removeFrameCallback(frame)
         chibis.forEach { gl?.unload(it.m) }
         chibis.clear()
@@ -258,19 +257,12 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
     private fun releaseGl() {
         running = false
-        main.removeCallbacks(delayedTick)
         Choreographer.getInstance().removeFrameCallback(frame)
         gl?.destroy()
         gl = null
     }
 
-    private val delayedTick: Runnable = Runnable {
-        if (running && !destroyed && chibis.isNotEmpty()) {
-            Choreographer.getInstance().postFrameCallback(frame)
-        }
-    }
-
-    private val frame: Choreographer.FrameCallback = object : Choreographer.FrameCallback {
+    private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(nanos: Long) {
             if (!running || destroyed || chibis.isEmpty()) {
                 running = false
@@ -281,27 +273,17 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 main.postDelayed({ if (!destroyed) wake() }, 120)
                 return
             }
+            Choreographer.getInstance().postFrameCallback(this)
             val now = SystemClock.uptimeMillis()
             val busy = press?.taken == true || chibis.any { it.busy() }
             val capFps = when (cfg.renderQuality) {
                 0 -> if (busy) 30 else min(cfg.idleFps, 18)
-                1 -> if (busy) 60 else min(cfg.idleFps, 24)
+                1 -> if (busy) 48 else min(cfg.idleFps, 24)
                 else -> if (busy) 60 else cfg.idleFps.coerceIn(15, 60)
-            }
-            val intervalMs = (1000L / capFps.coerceAtLeast(12)).coerceAtLeast(16L)
-            if (capFps >= 55) {
-                Choreographer.getInstance().postFrameCallback(this)
-            } else {
-                main.removeCallbacks(delayedTick)
-                main.postDelayed(delayedTick, intervalMs)
-            }
-            if (now - lastDraw < intervalMs - 3) return
-            val dt = if (lastFrameNanos == 0L) {
-                0.016f
-            } else {
-                ((nanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
-            }
-            lastFrameNanos = nanos
+            }.coerceAtLeast(12)
+            if (now - lastDraw < 1000 / capFps - 2) return
+            val dt = ((now - lastFrame).coerceIn(1, 100)) / 1000f
+            lastFrame = now
             lastDraw = now
 
             chibis.forEach { it.update(dt, now) }
@@ -343,8 +325,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     private fun wake() {
         if (running || destroyed || chibis.isEmpty()) return
         running = true
-        lastFrameNanos = 0L
-        main.removeCallbacks(delayedTick)
+        lastFrame = SystemClock.uptimeMillis()
         Choreographer.getInstance().removeFrameCallback(frame)
         Choreographer.getInstance().postFrameCallback(frame)
     }
@@ -914,12 +895,14 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         private var fallbackSurface: Surface? = null
         private var vpW = 0
         private var vpH = 0
+        private var msaaEnabled = false
 
         init {
             view.scene = scene
             view.camera = camera
             view.blendMode = com.google.android.filament.View.BlendMode.TRANSLUCENT
             view.colorGrading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(engine)
+            view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
             view.isShadowingEnabled = false
             view.dithering = com.google.android.filament.View.Dithering.NONE
             applyQuality()
@@ -953,50 +936,39 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 override fun onResized(width: Int, height: Int) {
                     val w = if (width > 0) width else texture.width
                     val h = if (height > 0) height else texture.height
-                    syncSize(w, h)
+                    if (w > 0 && h > 0) {
+                        vpW = w
+                        vpH = h
+                        view.viewport = Viewport(0, 0, w, h)
+                    }
                 }
             }
             if (texture.width > 0 && texture.height > 0) {
-                val (sw, sh) = scaledDims(texture.width, texture.height)
-                ui.setDesiredSize(sw, sh)
+                ui.setDesiredSize(texture.width, texture.height)
             }
             ui.attachTo(texture)
             syncSize(texture.width, texture.height)
         }
 
-        private fun scaleFactor(): Float = when (cfg.renderQuality) {
-            0 -> 0.65f
-            1 -> 0.85f
-            else -> 1.0f
-        }
-
-        private fun scaledDims(w: Int, h: Int): Pair<Int, Int> {
-            val s = scaleFactor()
-            return max(64, (w * s).toInt()) to max(64, (h * s).toInt())
-        }
-
         fun applyQuality() {
             val high = cfg.renderQuality >= 2
             view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
-            view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
-                enabled = high
-                sampleCount = if (high) 4 else 1
-            }
-            vpW = 0
-            vpH = 0
-            if (texture.width > 0 && texture.height > 0) {
-                syncSize(texture.width, texture.height)
+            if (high || msaaEnabled) {
+                msaaEnabled = high
+                view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
+                    enabled = high
+                    if (high) sampleCount = 4
+                }
             }
         }
 
         fun syncSize(w: Int, h: Int) {
             if (w <= 0 || h <= 0) return
-            val (sw, sh) = scaledDims(w, h)
-            if (vpW != sw || vpH != sh) {
-                vpW = sw
-                vpH = sh
-                view.viewport = Viewport(0, 0, sw, sh)
-                ui.setDesiredSize(sw, sh)
+            if (vpW != w || vpH != h) {
+                vpW = w
+                vpH = h
+                view.viewport = Viewport(0, 0, w, h)
+                ui.setDesiredSize(w, h)
             }
         }
 

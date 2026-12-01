@@ -57,9 +57,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -77,7 +76,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.rizqing.blueoschibi.BuildConfig
 import com.rizqing.blueoschibi.R
 import com.rizqing.blueoschibi.chibi.ChibiStageView
 import com.rizqing.blueoschibi.data.ChibiConfig
@@ -140,41 +138,34 @@ private val SquarePhoneIcon: ImageVector by lazy {
         viewportWidth = 24f,
         viewportHeight = 24f,
     ).apply {
-        // Crisp square-cornered smartphone silhouette matching ColorOS About Phone icon
         path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.9f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.EvenOdd,
         ) {
-            moveTo(6.5f, 3f)
-            lineTo(17.5f, 3f)
-            quadTo(19f, 3f, 19f, 4.5f)
-            lineTo(19f, 19.5f)
-            quadTo(19f, 21f, 17.5f, 21f)
-            lineTo(6.5f, 21f)
-            quadTo(5f, 21f, 5f, 19.5f)
-            lineTo(5f, 4.5f)
-            quadTo(5f, 3f, 6.5f, 3f)
+            // Crisp square-cornered smartphone silhouette matching About Phone icon
+            moveTo(6.2f, 2.5f)
+            lineTo(17.8f, 2.5f)
+            lineTo(19f, 3.7f)
+            lineTo(19f, 20.3f)
+            lineTo(17.8f, 21.5f)
+            lineTo(6.2f, 21.5f)
+            lineTo(5f, 20.3f)
+            lineTo(5f, 3.7f)
+            close()
+            // Inner screen cutout
+            moveTo(6.9f, 5.1f)
+            lineTo(17.1f, 5.1f)
+            lineTo(17.1f, 18.0f)
+            lineTo(6.9f, 18.0f)
             close()
         }
-        // Top speaker bar
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-        ) {
-            moveTo(10.2f, 6.2f)
-            lineTo(13.8f, 6.2f)
-        }
-        // Bottom indicator pill
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-        ) {
-            moveTo(10.5f, 17.8f)
-            lineTo(13.5f, 17.8f)
+        // Bottom indicator pill inside lower bezel cutout or subtle accent
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(10.2f, 19.1f)
+            lineTo(13.8f, 19.1f)
+            lineTo(13.8f, 20.3f)
+            lineTo(10.2f, 20.3f)
+            close()
         }
     }.build()
 }
@@ -1573,7 +1564,7 @@ private fun AboutTab(
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         ) {
                             Text(
-                                text = "v${BuildConfig.VERSION_NAME}",
+                                text = "v${RepoHelper.APP_VERSION_NAME}",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
@@ -1603,8 +1594,8 @@ private fun AboutTab(
             ) {
                 AboutSpecTile(
                     title = "Version",
-                    value = "v${BuildConfig.VERSION_NAME}",
-                    detail = "Build ${BuildConfig.VERSION_CODE}",
+                    value = "v${RepoHelper.APP_VERSION_NAME}",
+                    detail = "Build ${RepoHelper.APP_VERSION_CODE}",
                     modifier = Modifier.weight(1f),
                 )
                 AboutSpecTile(
@@ -1650,7 +1641,7 @@ private fun AboutTab(
                                         .onSuccess { rel ->
                                             otaRelease = rel
                                             otaStatus = when {
-                                                rel == null -> "No release published yet • Current: v${BuildConfig.VERSION_NAME}"
+                                                rel == null -> "No release published yet • Current: v${RepoHelper.APP_VERSION_NAME}"
                                                 rel.isUpdateAvailable -> "Update available: ${rel.tagName} (${rel.title})"
                                                 else -> "Up to date (${rel.tagName})"
                                             }

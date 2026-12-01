@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import com.rizqing.blueoschibi.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -34,6 +33,8 @@ data class OtaReleaseInfo(
 )
 
 object RepoHelper {
+    const val APP_VERSION_NAME = "1.0.0"
+    const val APP_VERSION_CODE = 1
     const val MODELS_REPO_URL = "https://github.com/lihaohong6/BlueArchiveModels"
     private const val MODELS_API = "https://api.github.com/repos/lihaohong6/BlueArchiveModels/contents"
     private const val RELEASES_LATEST_API = "https://api.github.com/repos/rizqingmy/blueos-chibi-coui/releases/latest"
@@ -45,7 +46,7 @@ object RepoHelper {
             connectTimeout = 15_000
             readTimeout = 30_000
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "BACompanion/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("User-Agent", "BACompanion/$APP_VERSION_NAME")
         }
 
     suspend fun fetchBlueArchiveModels(): Result<List<RemoteChibiModel>> = withContext(Dispatchers.IO) {
@@ -150,7 +151,7 @@ object RepoHelper {
                 apkUrl = apkUrl,
                 apkSizeBytes = apkSize,
                 htmlUrl = relJson.optString("html_url", "https://github.com/rizqingmy/blueos-chibi-coui/releases"),
-                isUpdateAvailable = isNewerVersion(tag, BuildConfig.VERSION_NAME),
+                isUpdateAvailable = isNewerVersion(tag, APP_VERSION_NAME),
             )
         }
     }

@@ -15,8 +15,8 @@ android {
         applicationId = "com.rizqing.blueoschibi"
         minSdk = 33
         targetSdk = 35
-        versionCode = 235
-        versionName = "1.0"
+        versionCode = 1
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -35,7 +35,6 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     packaging {
