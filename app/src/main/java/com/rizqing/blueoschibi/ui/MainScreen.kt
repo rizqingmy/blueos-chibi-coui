@@ -9,9 +9,20 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -38,32 +50,39 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.rizqing.blueoschibi.R
 import com.rizqing.blueoschibi.chibi.ChibiStageView
 import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiModelEntry
 import com.rizqing.blueoschibi.data.ChibiPrefs
+import com.rizqing.blueoschibi.data.HomeGridPresets
 import com.rizqing.blueoschibi.overlay.ChibiOverlayService
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.COUIScrollBehavior
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListGroup
+import io.github.suqi8.coui.kmp.basic.Chip
 import io.github.suqi8.coui.kmp.basic.ColorSwatchPicker
 import io.github.suqi8.coui.kmp.basic.FloatingNavigationBar
 import io.github.suqi8.coui.kmp.basic.FloatingNavigationBarItem
@@ -77,7 +96,6 @@ import io.github.suqi8.coui.kmp.basic.TopAppBar
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Home
-import io.github.suqi8.coui.kmp.icon.extended.Info
 import io.github.suqi8.coui.kmp.icon.extended.Layers
 import io.github.suqi8.coui.kmp.icon.extended.Phone
 import io.github.suqi8.coui.kmp.icon.extended.Photos
@@ -89,14 +107,216 @@ import io.github.suqi8.coui.kmp.preference.PreferenceCategory
 import io.github.suqi8.coui.kmp.preference.SliderPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class AppTab(val label: String) {
     Stage("Stage"),
-    Characters("Characters"),
+    Characters("Chibis"),
     Settings("Settings"),
     About("About"),
+}
+
+@Composable
+fun MochyMusicIntro(onFinished: () -> Unit) {
+    val popScale = remember { Animatable(0.35f) }
+    val squashX = remember { Animatable(1.22f) }
+    val squashY = remember { Animatable(0.78f) }
+    val textAlpha = remember { Animatable(0f) }
+    val textSlide = remember { Animatable(24f) }
+
+    val pulse = rememberInfiniteTransition(label = "mochy_pulse")
+    val ringScale by pulse.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.48f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(950, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ring_scale",
+    )
+    val ringAlpha by pulse.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(950, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ring_alpha",
+    )
+    val beatPhase by pulse.animateFloat(
+        initialValue = 0f,
+        targetValue = (Math.PI * 2).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "beat_phase",
+    )
+
+    LaunchedEffect(Unit) {
+        launch {
+            popScale.animateTo(
+                1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessLow,
+                ),
+            )
+        }
+        launch {
+            squashX.animateTo(
+                1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioHighBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+        launch {
+            squashY.animateTo(
+                1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioHighBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+        delay(220)
+        launch { textAlpha.animateTo(1f, tween(380)) }
+        launch { textSlide.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+        delay(1150)
+        onFinished()
+    }
+
+    val primary = COUITheme.colorScheme.primary
+    val secondary = COUITheme.colorScheme.secondaryContainer
+    val bg = COUITheme.colorScheme.background
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        secondary.copy(alpha = 0.45f),
+                        bg,
+                        primary.copy(alpha = 0.14f),
+                    ),
+                ),
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { onFinished() },
+        contentAlignment = Alignment.Center,
+    ) {
+        // Floating music notes dancing with mochy bounce
+        val noteOffsets = listOf(-86.dp to -110.dp, 88.dp to -96.dp, 70.dp to 74.dp)
+        val noteGlyphs = listOf("♪", "♫", "✦")
+        noteOffsets.forEachIndexed { idx, (dx, dy) ->
+            val bobY = sin(beatPhase + idx * 1.4f) * 10f
+            Text(
+                text = noteGlyphs[idx],
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = primary.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .offset(x = dx, y = dy)
+                    .graphicsLayer {
+                        translationY = bobY
+                        rotationZ = sin(beatPhase + idx) * 12f
+                    },
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                // Expanding music beat ring
+                Box(
+                    modifier = Modifier
+                        .size(136.dp)
+                        .scale(ringScale)
+                        .alpha(ringAlpha)
+                        .clip(CircleShape)
+                        .background(primary),
+                )
+
+                // Squishy mochi medallion
+                Box(
+                    modifier = Modifier
+                        .size(116.dp)
+                        .graphicsLayer {
+                            scaleX = popScale.value * squashX.value
+                            scaleY = popScale.value * squashY.value
+                        }
+                        .clip(RoundedCornerShape(34.dp))
+                        .background(primary.copy(alpha = 0.18f))
+                        .padding(6.dp),
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_art),
+                        contentDescription = "BA Companion",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(28.dp)),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // Rhythmic music equalizer bars
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .height(26.dp)
+                    .alpha(textAlpha.value),
+            ) {
+                for (i in 0 until 5) {
+                    val hFrac = 0.35f + 0.65f * ((sin(beatPhase * 2f + i * 0.9f) + 1f) * 0.5f)
+                    Box(
+                        modifier = Modifier
+                            .width(6.dp)
+                            .height((22f * hFrac).dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(primary.copy(alpha = 0.85f)),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.graphicsLayer {
+                    alpha = textAlpha.value
+                    translationY = textSlide.value
+                },
+            ) {
+                Text(
+                    text = "BA Companion",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = COUITheme.colorScheme.labelPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "COUI 17 • Ready for ${ChibiPrefs.deviceBrandName()}",
+                    fontSize = 13.sp,
+                    color = COUITheme.colorScheme.labelSecondary,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -187,13 +407,13 @@ fun MainScreen(
     Scaffold(
         topBar = {
             val subtitleText = if (config.overlayEnabled) {
-                "COUI 17 • Home Screen Overlay Active ($activeCount)"
+                "Overlay Active • ${config.gridCols}×${config.gridRows}"
             } else {
-                "COUI 17 • $activeCount Active Chibi(s)"
+                "$activeCount Active Chibi"
             }
             if (currentTab == AppTab.Stage) {
                 SmallTopAppBar(
-                    title = "BlueOS Chibi",
+                    title = "BA Companion",
                     subtitle = subtitleText,
                 )
             } else {
@@ -344,10 +564,11 @@ private fun StageTab(
         modifier = Modifier
             .fillMaxSize()
             .padding(innerPadding)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
     ) {
         Spacer(Modifier.height(6.dp))
 
+        // Spacious Stage Canvas with zero overlapping pill clutter
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -365,12 +586,11 @@ private fun StageTab(
                         }
                     },
             ) {
-                // Virtual COUI cards inside the stage acting as interactive platforms
                 Card(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 16.dp, top = 96.dp)
-                        .width(156.dp)
+                        .padding(start = 16.dp, top = 22.dp)
+                        .width(164.dp)
                         .onGloballyPositioned { c ->
                             with(density) {
                                 val pos = c.positionInParent()
@@ -381,27 +601,30 @@ private fun StageTab(
                             }
                         },
                     colors = CardDefaults.defaultColors(
-                        color = COUITheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        color = COUITheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                     ),
                 ) {
                     Text(
                         text = "Shittim Deck",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp,
+                        maxLines = 1,
                         color = COUITheme.colorScheme.labelPrimary,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Pat head • Hold & fling",
-                        fontSize = 11.sp,
+                        text = "Tap stage to hop",
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
                         color = COUITheme.colorScheme.labelSecondary,
                     )
                 }
 
                 Card(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 16.dp, top = 48.dp)
-                        .width(160.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(end = 16.dp, top = 122.dp)
+                        .width(172.dp)
                         .onGloballyPositioned { c ->
                             with(density) {
                                 val pos = c.positionInParent()
@@ -412,41 +635,26 @@ private fun StageTab(
                             }
                         },
                     colors = CardDefaults.defaultColors(
-                        color = COUITheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        color = COUITheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                     ),
                 ) {
                     Text(
                         text = "Active Chibis",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp,
+                        maxLines = 1,
                         color = COUITheme.colorScheme.labelPrimary,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = activeSummary,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         color = COUITheme.colorScheme.labelSecondary,
                     )
                 }
 
-                // Interactive hint pill at top-center
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(COUITheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = "Tap stage to hop • Double-tap chibi to dance",
-                        fontSize = 11.sp,
-                        color = COUITheme.colorScheme.labelSecondary,
-                    )
-                }
-
-                // Translucent Filament 3D Chibi Layer + Emote/Speech Fx View
                 AndroidView(
                     factory = { stageView },
                     modifier = Modifier.fillMaxSize(),
@@ -456,56 +664,23 @@ private fun StageTab(
 
         Spacer(Modifier.height(10.dp))
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = "Interactions & Gifts",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                color = COUITheme.colorScheme.labelPrimary,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+        // Clean, un-cramped horizontal Chip actions + Primary Floating Pet button
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
             ) {
-                TextButton(
-                    text = "Cake",
-                    onClick = { stageView.triggerGift(0) },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = "Flower",
-                    onClick = { stageView.triggerGift(1) },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = "Box",
-                    onClick = { stageView.triggerGift(2) },
-                    modifier = Modifier.weight(1f),
-                )
+                item { Chip(selected = false, onClick = { stageView.triggerPatAll() }, label = "Headpat") }
+                item { Chip(selected = false, onClick = { stageView.triggerHopAll() }, label = "Hop") }
+                item { Chip(selected = false, onClick = { stageView.triggerDanceAll() }, label = "Dance") }
+                item { Chip(selected = false, onClick = { stageView.triggerGift(0) }, label = "Cake") }
+                item { Chip(selected = false, onClick = { stageView.triggerGift(1) }, label = "Flower") }
+                item { Chip(selected = false, onClick = { stageView.triggerGift(2) }, label = "Gift Box") }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    text = "Hop",
-                    onClick = { stageView.triggerHopAll() },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = "Headpat",
-                    onClick = { stageView.triggerPatAll() },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = "Dance",
-                    onClick = { stageView.triggerDanceAll() },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             TextButton(
                 text = if (config.overlayEnabled) "Hide Home Screen Pet" else "Float on Home Screen",
                 onClick = { onToggleOverlay(!config.overlayEnabled) },
@@ -535,10 +710,10 @@ private fun CharactersTab(
             .fillMaxSize()
             .then(scrollModifier),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
+            start = 12.dp,
+            end = 12.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 16.dp,
+            bottom = innerPadding.calculateBottomPadding() + 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -560,12 +735,12 @@ private fun CharactersTab(
         }
 
         item {
-            PreferenceCategory(title = "Import BlueOS / Blue Archive Assets")
+            PreferenceCategory(title = "Import Assets")
             CardListGroup {
                 item {
                     ArrowPreference(
-                        title = "Import .glb / .zip / Voice Audio",
-                        summary = "Select skinned .glb chibi models, .zip packs, or .ogg/.mp3/.wav voices",
+                        title = "Import .glb / .zip / Audio",
+                        summary = "Add skinned chibis or voice packs",
                         onClick = onImportClick,
                     )
                 }
@@ -574,7 +749,7 @@ private fun CharactersTab(
 
         item {
             val enabledCount = models.count { it.enabled }
-            PreferenceCategory(title = "Chibi Roster ($enabledCount / ${models.size} enabled)")
+            PreferenceCategory(title = "Chibi Roster ($enabledCount / ${models.size} active)")
             CardListGroup {
                 models.forEach { entry ->
                     item(key = entry.id) {
@@ -584,7 +759,7 @@ private fun CharactersTab(
                             onCheckedChange = { onToggleModel(entry.id, it) },
                             title = entry.displayName,
                             summary = if (entry.isBuiltIn) {
-                                "Built-in demo model • $kb KB"
+                                "Built-in demo • $kb KB"
                             } else {
                                 "Imported .glb • $kb KB"
                             },
@@ -611,9 +786,9 @@ private fun CharactersTab(
                     ArrowPreference(
                         title = "Imported Voice Lines",
                         summary = if (voiceCount == 0) {
-                            "No custom .ogg/.mp3/.wav voices imported yet (using SFX only)"
+                            "No custom voices imported (SFX only)"
                         } else {
-                            "$voiceCount voice file(s) ready — tap to clear"
+                            "$voiceCount voice file(s) • Tap to clear"
                         },
                         onClick = {
                             if (voiceCount > 0) onClearVoices()
@@ -643,7 +818,12 @@ private fun SettingsTab(
         config.idleFps <= 30 -> 1
         else -> 2
     }
-    val soundOptions = listOf("Mute", "Chibi SFX Only", "Chibi SFX + Voices")
+    val soundOptions = listOf("Mute", "SFX Only", "SFX + Voices")
+    val gridLabels = HomeGridPresets.map { it.label }
+    val gridIndex = HomeGridPresets.indexOfFirst {
+        if (!config.gridEnabled) !it.enabled else it.enabled && it.cols == config.gridCols && it.rows == config.gridRows
+    }.let { if (it >= 0) it else 1 }
+
     val styleNames = MonetPaletteStyles.map { it.first }
     val swatchColors = listOf(Color(0xFF128AFA)) + SeedColors.drop(1).mapNotNull { it.second }
 
@@ -652,10 +832,10 @@ private fun SettingsTab(
             .fillMaxSize()
             .then(scrollModifier),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
+            start = 12.dp,
+            end = 12.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 16.dp,
+            bottom = innerPadding.calculateBottomPadding() + 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -677,20 +857,64 @@ private fun SettingsTab(
         }
 
         item {
-            PreferenceCategory(title = "Floating Screen Overlay (Non-Root)")
+            PreferenceCategory(title = "Home Screen Overlay")
             CardListGroup {
                 item {
                     SwitchPreference(
                         checked = config.overlayEnabled,
                         onCheckedChange = onToggleOverlay,
                         title = "Floating Chibi Pet",
-                        summary = "Displays all enabled 3D chibis over your home screen and apps",
+                        summary = "Float all enabled chibis over apps",
+                    )
+                }
+                item {
+                    OverlayDropdownPreference(
+                        items = gridLabels,
+                        selectedIndex = gridIndex,
+                        title = "Home Screen Layout Grid",
+                        summary = "Match your launcher icons so chibis climb rows",
+                        onSelectedIndexChange = { idx ->
+                            val preset = HomeGridPresets[idx]
+                            onUpdateConfig {
+                                it.copy(
+                                    gridEnabled = preset.enabled,
+                                    gridCols = preset.cols,
+                                    gridRows = preset.rows,
+                                )
+                            }
+                        },
+                    )
+                }
+                item {
+                    SwitchPreference(
+                        checked = config.keyboardLift,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(keyboardLift = v) } },
+                        title = "Lift Above Keyboard",
+                        summary = "Move chibis above keyboard while typing",
+                    )
+                }
+                item {
+                    SliderPreference(
+                        value = config.touchAreaPct.toFloat(),
+                        onValueChange = { v -> onUpdateConfig { it.copy(touchAreaPct = v.roundToInt()) } },
+                        title = "Chibi Touch Area",
+                        summary = "Shrink hitbox to avoid misclicking apps",
+                        valueText = "${config.touchAreaPct}%",
+                        valueRange = 55f..130f,
+                    )
+                }
+                item {
+                    SwitchPreference(
+                        checked = config.touchLocked,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(touchLocked = v) } },
+                        title = "Lock Touch-Through",
+                        summary = "Pass all taps straight through chibis",
                     )
                 }
                 item {
                     ArrowPreference(
-                        title = "Display Over Other Apps Permission",
-                        summary = if (hasOverlayPerm) "Granted — ready for non-root overlay" else "Tap to grant overlay access in Android Settings",
+                        title = "Overlay Permission",
+                        summary = if (hasOverlayPerm) "Granted" else "Tap to grant in Settings",
                         onClick = onOpenOverlayPermission,
                     )
                 }
@@ -705,7 +929,7 @@ private fun SettingsTab(
                         checked = config.monetEnabled,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(monetEnabled = v) } },
                         title = "Monet Dynamic Theme",
-                        summary = "Adapt ColorOS 17 surfaces & controls from wallpaper or seed color",
+                        summary = "Extract ColorOS 17 palette from wallpaper or seed",
                     )
                 }
                 item {
@@ -734,14 +958,17 @@ private fun SettingsTab(
                             checked = config.monetSpec2025,
                             onCheckedChange = { v -> onUpdateConfig { it.copy(monetSpec2025 = v) } },
                             title = "Monet 2025 Color Spec",
-                            summary = "Use modern ColorOS 17 / Material tonal curves",
+                            summary = "Use modern ColorOS 17 tonal curves",
                         )
                     }
                 }
             }
             if (config.monetEnabled) {
-                Spacer(Modifier.height(8.dp))
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(10.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -784,16 +1011,16 @@ private fun SettingsTab(
                     SwitchPreference(
                         checked = config.walk,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(walk = v) } },
-                        title = "Walk & Hop Between Cards",
-                        summary = "Wander along platforms and jump across ledges",
+                        title = "Walk & Hop",
+                        summary = "Explore shelves and hop across ledges",
                     )
                 }
                 item {
                     SwitchPreference(
                         checked = config.sit,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(sit = v) } },
-                        title = "Sit on Card Edges",
-                        summary = "Sit down with legs dangling over widget cards",
+                        title = "Sit on Edges",
+                        summary = "Dangle legs on widget & icon rows",
                     )
                 }
                 item {
@@ -801,15 +1028,15 @@ private fun SettingsTab(
                         checked = config.pat,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(pat = v) } },
                         title = "Head Patting",
-                        summary = "Tilt head, squash gently, and spawn heart emotes when stroked",
+                        summary = "Stroke head for hearts and tilt",
                     )
                 }
                 item {
                     SwitchPreference(
                         checked = config.acts,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(acts = v) } },
-                        title = "Idle Café & Reaction Acts",
-                        summary = "Play character-specific idle animations automatically",
+                        title = "Idle Café Acts",
+                        summary = "Play cute character animations automatically",
                     )
                 }
                 item {
@@ -817,7 +1044,7 @@ private fun SettingsTab(
                         checked = config.speech,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(speech = v) } },
                         title = "Speech Bubbles",
-                        summary = "Show cute dialogue bubbles above the chibi's head",
+                        summary = "Show dialogue bubbles above chibis",
                     )
                 }
             }
@@ -831,7 +1058,7 @@ private fun SettingsTab(
                         value = config.sizeDp.toFloat(),
                         onValueChange = { v -> onUpdateConfig { it.copy(sizeDp = v.roundToInt()) } },
                         title = "Chibi Size",
-                        summary = "Consistent visual height of every 3D chibi in dp",
+                        summary = "Consistent visual height for all models",
                         valueText = "${config.sizeDp} dp",
                         valueRange = 80f..170f,
                     )
@@ -841,7 +1068,7 @@ private fun SettingsTab(
                         value = config.sitDepthPct.toFloat(),
                         onValueChange = { v -> onUpdateConfig { it.copy(sitDepthPct = v.roundToInt()) } },
                         title = "Sit Edge Offset",
-                        summary = "How far the chibi dips down when sitting on a ledge",
+                        summary = "Dip depth when sitting on a row",
                         valueText = "${config.sitDepthPct}%",
                         valueRange = 0f..60f,
                     )
@@ -851,7 +1078,7 @@ private fun SettingsTab(
                         checked = config.unlitCel,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(unlitCel = v) } },
                         title = "Game Cel Look (Unlit)",
-                        summary = "Patches KHR_materials_unlit on load for authentic flat anime colors",
+                        summary = "Flat anime colors without harsh shadows",
                     )
                 }
                 item {
@@ -859,7 +1086,7 @@ private fun SettingsTab(
                         items = fpsOptions,
                         selectedIndex = fpsIndex,
                         title = "Idle Frame Rate",
-                        summary = "Always runs at 60 FPS during drag, pat, or hop",
+                        summary = "60 FPS automatically when interacting",
                         onSelectedIndexChange = { idx ->
                             val fps = when (idx) {
                                 0 -> 15
@@ -909,10 +1136,10 @@ private fun AboutTab(
         }
     }
     val enabledCount = models.count { it.enabled }
+    val brand = remember { ChibiPrefs.deviceBrandName() }
     val deviceModel = remember {
-        val mfg = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
         val mdl = Build.MODEL
-        if (mdl.startsWith(mfg, ignoreCase = true)) mdl else "$mfg $mdl"
+        if (mdl.startsWith(brand, ignoreCase = true)) mdl else "$brand $mdl"
     }
 
     LazyColumn(
@@ -920,14 +1147,14 @@ private fun AboutTab(
             .fillMaxSize()
             .then(scrollModifier),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
+            start = 12.dp,
+            end = 12.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 16.dp,
+            bottom = innerPadding.calculateBottomPadding() + 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // ColorOS 17 "About device" style Hero Banner Card with custom photo support
+        // ColorOS 17 "About device" Hero Banner Card with custom photo support
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -961,7 +1188,6 @@ private fun AboutTab(
                                     ),
                                 ),
                         ) {
-                            // Subtle ColorOS 17 geometric halo accents
                             Box(
                                 modifier = Modifier
                                     .size(160.dp)
@@ -981,7 +1207,6 @@ private fun AboutTab(
                         }
                     }
 
-                    // Bottom readability scrim
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -989,13 +1214,12 @@ private fun AboutTab(
                                 Brush.verticalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        Color.Black.copy(alpha = 0.62f),
+                                        Color.Black.copy(alpha = 0.64f),
                                     ),
                                 ),
                             ),
                     )
 
-                    // Top-right customize photo controls
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -1006,7 +1230,7 @@ private fun AboutTab(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .background(Color.Black.copy(alpha = 0.5f))
                                     .clickable { onResetBanner() }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -1029,7 +1253,7 @@ private fun AboutTab(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Color.Black.copy(alpha = 0.48f))
+                                .background(Color.Black.copy(alpha = 0.5f))
                                 .clickable { onPickBanner() }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -1050,7 +1274,6 @@ private fun AboutTab(
                         }
                     }
 
-                    // ColorOS 17 style bottom hero typography
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -1071,13 +1294,13 @@ private fun AboutTab(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "BlueOS Chibi",
+                            text = "BA Companion",
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                         )
                         Text(
-                            text = "Official Non-Root 3D Stage & Overlay • v1.0.0",
+                            text = "Non-Root 3D Stage & Overlay • v1.0.0",
                             fontSize = 12.5.sp,
                             color = Color.White.copy(alpha = 0.88f),
                         )
@@ -1099,7 +1322,7 @@ private fun AboutTab(
                     modifier = Modifier.weight(1f),
                 )
                 AboutSpecTile(
-                    title = "3D Renderer",
+                    title = "3D Engine",
                     value = "Filament",
                     detail = "v1.77.3 • ${if (config.unlitCel) "Unlit Cel" else "PBR"}",
                     modifier = Modifier.weight(1f),
@@ -1125,35 +1348,34 @@ private fun AboutTab(
             }
         }
 
-        // ColorOS 17 Credits & Contributions List
         item {
             PreferenceCategory(title = "BlueOS Credits & Contributions")
             CardListGroup {
                 item {
                     ArrowPreference(
                         title = "BlueOS by m89wppy",
-                        summary = "Original 3D Chibi renderer, physics, emotes, GLB pose & SFX • Tap to open GitHub",
+                        summary = "3D Chibi physics, emotes, GLB pose & SFX",
                         onClick = { onOpenUrl("https://github.com/m89wppy/BlueOS") },
                     )
                 }
                 item {
                     ArrowPreference(
                         title = "COUI KMP by suqi8",
-                        summary = "ColorOS 17 Compose Multiplatform UI & Monet engine • Tap to open GitHub",
+                        summary = "ColorOS 17 Compose UI & Monet engine",
                         onClick = { onOpenUrl("https://github.com/suqi8/coui") },
                     )
                 }
                 item {
                     ArrowPreference(
                         title = "Google Filament & gltfio",
-                        summary = "Real-time GLB bone skinning, crossfade & translucent SwapChain",
+                        summary = "Real-time GLB skinning & translucent renderer",
                         onClick = { onOpenUrl("https://github.com/google/filament") },
                     )
                 }
                 item {
                     ArrowPreference(
-                        title = "BlueOS Chibi Companion",
-                        summary = "Built for Rizqing (rizqingmy/blueos-chibi-coui) • Non-rooted Android companion",
+                        title = "BA Companion",
+                        summary = "By Rizqing (rizqingmy/blueos-chibi-coui)",
                         onClick = { onOpenUrl("https://github.com/rizqingmy/blueos-chibi-coui") },
                     )
                 }
@@ -1167,9 +1389,9 @@ private fun AboutTab(
                     ArrowPreference(
                         title = "Pick Custom Banner Photo",
                         summary = if (config.aboutBannerPath.isNotEmpty()) {
-                            "Custom photo applied — tap to choose a new photo from Gallery"
+                            "Custom photo active • Tap to change"
                         } else {
-                            "Choose any photo from your Gallery for the ColorOS 17 About banner"
+                            "Pick any photo from your Gallery"
                         },
                         onClick = onPickBanner,
                     )
@@ -1178,7 +1400,7 @@ private fun AboutTab(
                     item {
                         ArrowPreference(
                             title = "Reset to Default Banner",
-                            summary = "Restore the ColorOS 17 gradient banner",
+                            summary = "Restore ColorOS 17 gradient banner",
                             onClick = onResetBanner,
                         )
                     }
@@ -1195,7 +1417,10 @@ private fun AboutSpecTile(
     detail: String,
     modifier: Modifier = Modifier,
 ) {
-    Card(modifier = modifier) {
+    Card(
+        modifier = modifier,
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
         Text(
             text = title,
             fontSize = 11.5.sp,

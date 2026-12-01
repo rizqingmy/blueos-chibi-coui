@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +17,7 @@ import androidx.compose.runtime.setValue
 import com.rizqing.blueoschibi.data.ChibiPrefs
 import com.rizqing.blueoschibi.ui.BlueOSChibiTheme
 import com.rizqing.blueoschibi.ui.MainScreen
+import com.rizqing.blueoschibi.ui.MochyMusicIntro
 import com.rizqing.blueoschibi.ui.isThemeDark
 
 class MainActivity : ComponentActivity() {
@@ -23,6 +26,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var config by remember { mutableStateOf(ChibiPrefs.load(this)) }
+            var showIntro by remember { mutableStateOf(true) }
 
             BlueOSChibiTheme(config = config) {
                 val darkMode = isThemeDark(config)
@@ -37,10 +41,20 @@ class MainActivity : ComponentActivity() {
                     onDispose {}
                 }
 
-                MainScreen(
-                    config = config,
-                    onConfigChange = { config = it },
-                )
+                Crossfade(
+                    targetState = showIntro,
+                    animationSpec = tween(durationMillis = 420),
+                    label = "intro_to_main",
+                ) { intro ->
+                    if (intro) {
+                        MochyMusicIntro(onFinished = { showIntro = false })
+                    } else {
+                        MainScreen(
+                            config = config,
+                            onConfigChange = { config = it },
+                        )
+                    }
+                }
             }
         }
     }

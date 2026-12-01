@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import java.io.File
 import java.util.zip.ZipInputStream
@@ -22,15 +23,32 @@ data class ChibiConfig(
     val sitDepthPct: Int = 28,
     val idleFps: Int = 30,
     val soundMode: Int = 2, // 0=off, 1=sfx only, 2=sfx+voice
+    val gridEnabled: Boolean = true,
+    val gridCols: Int = 4, // e.g., 4x4, 4x5, 5x4, 5x5, 5x6
+    val gridRows: Int = 5,
+    val touchAreaPct: Int = 85, // 55..130%
+    val touchLocked: Boolean = false, // when true, overlay passes all touches through
+    val keyboardLift: Boolean = true, // lift overlay chibis above open IME keyboard
     val appearanceMode: Int = 0, // 0=System, 1=Light, 2=Dark
     val monetEnabled: Boolean = true,
-    val monetStyleIndex: Int = 0, // 0=TonalSpot, 1=Vibrant, 2=Expressive, 3=Content, 4=Neutral, 5=Rainbow, 6=Fidelity, 7=Monochrome
+    val monetStyleIndex: Int = 0,
     val monetSpec2025: Boolean = true,
-    val seedColorIndex: Int = 0, // 0=Wallpaper Dynamic, 1..8=Accent Swatches
+    val seedColorIndex: Int = 0,
     val aboutBannerPath: String = "",
     val aboutBannerVersion: Long = 0L,
     val useBuiltInSample: Boolean = true,
     val hiddenModels: Set<String> = emptySet(),
+)
+
+data class GridPreset(val label: String, val cols: Int, val rows: Int, val enabled: Boolean)
+
+val HomeGridPresets = listOf(
+    GridPreset("4 × 4 Layout", 4, 4, true),
+    GridPreset("4 × 5 Layout", 4, 5, true),
+    GridPreset("5 × 4 Layout", 5, 4, true),
+    GridPreset("5 × 5 Layout", 5, 5, true),
+    GridPreset("5 × 6 Layout", 5, 6, true),
+    GridPreset("Floor Only (Off)", 4, 5, false),
 )
 
 data class ChibiModelEntry(
@@ -52,6 +70,30 @@ object ChibiPrefs {
     private const val PREFS = "blueos_chibi_prefs"
     const val SAMPLE_ID = "__builtin_sample__"
 
+    fun deviceBrandName(): String {
+        val raw = (Build.BRAND.takeIf { it.isNotBlank() } ?: Build.MANUFACTURER).trim()
+        if (raw.isEmpty()) return "Android"
+        return when (raw.lowercase()) {
+            "oneplus" -> "OnePlus"
+            "oppo" -> "OPPO"
+            "realme" -> "realme"
+            "vivo" -> "vivo"
+            "iqoo" -> "iQOO"
+            "xiaomi" -> "Xiaomi"
+            "redmi" -> "Redmi"
+            "poco" -> "POCO"
+            "samsung" -> "Samsung"
+            "google" -> "Pixel"
+            "nothing" -> "Nothing"
+            "asus" -> "ASUS"
+            "motorola" -> "Motorola"
+            "sony" -> "Sony"
+            "honor" -> "HONOR"
+            "huawei" -> "HUAWEI"
+            else -> raw.replaceFirstChar { it.uppercase() }
+        }
+    }
+
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -67,7 +109,6 @@ object ChibiPrefs {
     fun load(ctx: Context): ChibiConfig {
         val p = prefs(ctx)
         val hidden = p.getStringSet("hidden_models", emptySet())?.toSet() ?: emptySet()
-        // Migrate legacy theme_mode if appearance_mode wasn't written yet
         val legacyMode = p.getInt("theme_mode", 3)
         val defaultAppearance = when (legacyMode) {
             1, 4 -> 1
@@ -89,6 +130,12 @@ object ChibiPrefs {
             sitDepthPct = p.getInt("sit_depth_pct", 28).coerceIn(0, 60),
             idleFps = p.getInt("idle_fps", 30),
             soundMode = p.getInt("sound_mode", 2).coerceIn(0, 2),
+            gridEnabled = p.getBoolean("grid_enabled", true),
+            gridCols = p.getInt("grid_cols", 4).coerceIn(3, 6),
+            gridRows = p.getInt("grid_rows", 5).coerceIn(3, 7),
+            touchAreaPct = p.getInt("touch_area_pct", 85).coerceIn(55, 130),
+            touchLocked = p.getBoolean("touch_locked", false),
+            keyboardLift = p.getBoolean("keyboard_lift", true),
             appearanceMode = p.getInt("appearance_mode", defaultAppearance).coerceIn(0, 2),
             monetEnabled = p.getBoolean("monet_enabled", defaultMonet),
             monetStyleIndex = p.getInt("monet_style_index", 0).coerceIn(0, 7),
@@ -115,6 +162,12 @@ object ChibiPrefs {
             .putInt("sit_depth_pct", next.sitDepthPct)
             .putInt("idle_fps", next.idleFps)
             .putInt("sound_mode", next.soundMode)
+            .putBoolean("grid_enabled", next.gridEnabled)
+            .putInt("grid_cols", next.gridCols)
+            .putInt("grid_rows", next.gridRows)
+            .putInt("touch_area_pct", next.touchAreaPct)
+            .putBoolean("touch_locked", next.touchLocked)
+            .putBoolean("keyboard_lift", next.keyboardLift)
             .putInt("appearance_mode", next.appearanceMode)
             .putBoolean("monet_enabled", next.monetEnabled)
             .putInt("monet_style_index", next.monetStyleIndex)

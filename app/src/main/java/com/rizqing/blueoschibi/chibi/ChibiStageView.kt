@@ -247,6 +247,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     }
 
     private fun clear() {
+        running = false
         chibis.forEach { gl?.unload(it.m) }
         chibis.clear()
         fx.clearAll()
@@ -260,7 +261,10 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(nanos: Long) {
-            if (!running || destroyed) return
+            if (!running || destroyed || chibis.isEmpty()) {
+                running = false
+                return
+            }
             if (!texture.isAvailable || width == 0 || height == 0) {
                 main.postDelayed({ if (!destroyed) wake() }, 120)
                 running = false
@@ -549,9 +553,10 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         fun busy() = state in BUSY || patOn || patAmt > 0.05f || fade < 1f
 
         fun hit(px: Float, py: Float): Boolean {
-            val hw = max(w, h * 0.48f) * 0.72f
+            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.5f, 1.35f)
+            val hw = max(w, h * 0.45f) * 0.68f * scale
             val bottom = y + if (state == SIT) h * (cfg.sitDepthPct / 100f) else 0f
-            return px > x - hw && px < x + hw && py > bottom - h * 1.12f && py < bottom + 16f
+            return px > x - hw && px < x + hw && py > bottom - h * (0.98f * scale + 0.10f) && py < bottom + 12f * scale
         }
 
         fun headY(): Float = m.headScreenY() ?: (y - h * 0.85f)
@@ -1024,8 +1029,9 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             "Everything looks super peaceful today!",
             "Need a quick break, Sensei?",
             "Tap anywhere to make me hop over~",
-            "BlueOS Chibi Companion standing by!",
+            "BA Companion standing by!",
             "Double-tap me for a dance!",
+            "Keeping your ${ChibiPrefs.deviceBrandName()} company~",
         )
 
         private val TAP_LINES = listOf(
