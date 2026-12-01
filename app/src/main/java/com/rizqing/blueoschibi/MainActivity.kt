@@ -47,7 +47,10 @@ class MainActivity : ComponentActivity() {
                     label = "intro_to_main",
                 ) { intro ->
                     if (intro) {
-                        MochyMusicIntro(onFinished = { showIntro = false })
+                        MochyMusicIntro(
+                            config = config,
+                            onFinished = { showIntro = false },
+                        )
                     } else {
                         MainScreen(
                             config = config,

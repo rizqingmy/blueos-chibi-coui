@@ -21,14 +21,15 @@ data class ChibiConfig(
     val unlitCel: Boolean = true,
     val sizeDp: Int = 124,
     val sitDepthPct: Int = 28,
-    val idleFps: Int = 30,
+    val idleFps: Int = 24,
+    val renderQuality: Int = 1, // 0=Eco (Low-End), 1=Balanced (No MSAA), 2=High (4x MSAA)
     val soundMode: Int = 2, // 0=off, 1=sfx only, 2=sfx+voice
     val gridEnabled: Boolean = true,
-    val gridCols: Int = 4, // e.g., 4x4, 4x5, 5x4, 5x5, 5x6
+    val gridCols: Int = 4,
     val gridRows: Int = 5,
-    val touchAreaPct: Int = 85, // 55..130%
-    val touchLocked: Boolean = false, // when true, overlay passes all touches through
-    val keyboardLift: Boolean = true, // lift overlay chibis above open IME keyboard
+    val touchAreaPct: Int = 85,
+    val touchLocked: Boolean = false,
+    val keyboardLift: Boolean = true,
     val appearanceMode: Int = 0, // 0=System, 1=Light, 2=Dark
     val monetEnabled: Boolean = true,
     val monetStyleIndex: Int = 0,
@@ -36,6 +37,8 @@ data class ChibiConfig(
     val seedColorIndex: Int = 0,
     val aboutBannerPath: String = "",
     val aboutBannerVersion: Long = 0L,
+    val introIconPath: String = "",
+    val introIconVersion: Long = 0L,
     val useBuiltInSample: Boolean = true,
     val hiddenModels: Set<String> = emptySet(),
 )
@@ -49,6 +52,12 @@ val HomeGridPresets = listOf(
     GridPreset("5 × 5 Layout", 5, 5, true),
     GridPreset("5 × 6 Layout", 5, 6, true),
     GridPreset("Floor Only (Off)", 4, 5, false),
+)
+
+val RenderQualityLabels = listOf(
+    "Eco (Low-End / Coolest)",
+    "Balanced (Smooth & Cool)",
+    "High (4× MSAA)",
 )
 
 data class ChibiModelEntry(
@@ -106,6 +115,9 @@ object ChibiPrefs {
     fun bannerFile(ctx: Context): File =
         File(ctx.applicationContext.filesDir, "about_banner.jpg")
 
+    fun introIconFile(ctx: Context): File =
+        File(ctx.applicationContext.filesDir, "intro_icon.jpg")
+
     fun load(ctx: Context): ChibiConfig {
         val p = prefs(ctx)
         val hidden = p.getStringSet("hidden_models", emptySet())?.toSet() ?: emptySet()
@@ -118,6 +130,8 @@ object ChibiPrefs {
         val defaultMonet = legacyMode >= 3
         val savedBanner = p.getString("about_banner_path", "") ?: ""
         val bannerExists = savedBanner.isNotEmpty() && File(savedBanner).isFile
+        val savedIntroIcon = p.getString("intro_icon_path", "") ?: ""
+        val introIconExists = savedIntroIcon.isNotEmpty() && File(savedIntroIcon).isFile
         return ChibiConfig(
             overlayEnabled = p.getBoolean("overlay_enabled", false),
             walk = p.getBoolean("walk", true),
@@ -128,7 +142,8 @@ object ChibiPrefs {
             unlitCel = p.getBoolean("unlit_cel", true),
             sizeDp = p.getInt("size_dp", 124).coerceIn(80, 170),
             sitDepthPct = p.getInt("sit_depth_pct", 28).coerceIn(0, 60),
-            idleFps = p.getInt("idle_fps", 30),
+            idleFps = p.getInt("idle_fps", 24).coerceIn(12, 60),
+            renderQuality = p.getInt("render_quality", 1).coerceIn(0, 2),
             soundMode = p.getInt("sound_mode", 2).coerceIn(0, 2),
             gridEnabled = p.getBoolean("grid_enabled", true),
             gridCols = p.getInt("grid_cols", 4).coerceIn(3, 6),
@@ -143,6 +158,8 @@ object ChibiPrefs {
             seedColorIndex = p.getInt("seed_color_index", 0).coerceIn(0, 8),
             aboutBannerPath = if (bannerExists) savedBanner else "",
             aboutBannerVersion = p.getLong("about_banner_version", 0L),
+            introIconPath = if (introIconExists) savedIntroIcon else "",
+            introIconVersion = p.getLong("intro_icon_version", 0L),
             useBuiltInSample = p.getBoolean("use_builtin_sample", true),
             hiddenModels = hidden,
         )
@@ -161,6 +178,7 @@ object ChibiPrefs {
             .putInt("size_dp", next.sizeDp)
             .putInt("sit_depth_pct", next.sitDepthPct)
             .putInt("idle_fps", next.idleFps)
+            .putInt("render_quality", next.renderQuality)
             .putInt("sound_mode", next.soundMode)
             .putBoolean("grid_enabled", next.gridEnabled)
             .putInt("grid_cols", next.gridCols)
@@ -175,6 +193,8 @@ object ChibiPrefs {
             .putInt("seed_color_index", next.seedColorIndex)
             .putString("about_banner_path", next.aboutBannerPath)
             .putLong("about_banner_version", next.aboutBannerVersion)
+            .putString("intro_icon_path", next.introIconPath)
+            .putLong("intro_icon_version", next.introIconVersion)
             .putBoolean("use_builtin_sample", next.useBuiltInSample)
             .putStringSet("hidden_models", next.hiddenModels)
             .apply()
@@ -189,23 +209,28 @@ object ChibiPrefs {
         prefs(ctx).unregisterOnSharedPreferenceChangeListener(listener)
     }
 
-    fun saveAboutBanner(ctx: Context, uri: Uri): ChibiConfig? {
-        val raw = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    private fun saveScaledPhoto(ctx: Context, uri: Uri, out: File, maxDimPx: Int): Boolean {
+        val raw = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return false
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return false
 
         var sample = 1
         val maxDim = max(boundsOpts.outWidth, boundsOpts.outHeight)
-        while (maxDim / sample > 1600) sample *= 2
+        while (maxDim / sample > maxDimPx) sample *= 2
 
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return null
-        val out = bannerFile(ctx)
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return false
         out.outputStream().use { fos ->
-            bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
         }
         bmp.recycle()
+        return true
+    }
+
+    fun saveAboutBanner(ctx: Context, uri: Uri): ChibiConfig? {
+        val out = bannerFile(ctx)
+        if (!saveScaledPhoto(ctx, uri, out, 1600)) return null
         return update(ctx) {
             it.copy(
                 aboutBannerPath = out.absolutePath,
@@ -218,6 +243,24 @@ object ChibiPrefs {
         bannerFile(ctx).delete()
         return update(ctx) {
             it.copy(aboutBannerPath = "", aboutBannerVersion = System.currentTimeMillis())
+        }
+    }
+
+    fun saveIntroIcon(ctx: Context, uri: Uri): ChibiConfig? {
+        val out = introIconFile(ctx)
+        if (!saveScaledPhoto(ctx, uri, out, 768)) return null
+        return update(ctx) {
+            it.copy(
+                introIconPath = out.absolutePath,
+                introIconVersion = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun clearIntroIcon(ctx: Context): ChibiConfig {
+        introIconFile(ctx).delete()
+        return update(ctx) {
+            it.copy(introIconPath = "", introIconVersion = System.currentTimeMillis())
         }
     }
 

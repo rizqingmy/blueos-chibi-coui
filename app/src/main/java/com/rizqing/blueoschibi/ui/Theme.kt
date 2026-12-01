@@ -14,7 +14,7 @@ import io.github.suqi8.coui.kmp.theme.ThemePaletteStyle
 val AppearanceModeLabels = listOf("Follow System", "Light", "Dark")
 
 val MonetPaletteStyles = listOf(
-    "Tonal Spot (ColorOS)" to ThemePaletteStyle.TonalSpot,
+    "Tonal Spot (Default)" to ThemePaletteStyle.TonalSpot,
     "Vibrant" to ThemePaletteStyle.Vibrant,
     "Expressive" to ThemePaletteStyle.Expressive,
     "Content" to ThemePaletteStyle.Content,

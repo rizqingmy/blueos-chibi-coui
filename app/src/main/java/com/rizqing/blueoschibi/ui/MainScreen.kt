@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,8 +56,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -70,12 +76,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.rizqing.blueoschibi.BuildConfig
 import com.rizqing.blueoschibi.R
 import com.rizqing.blueoschibi.chibi.ChibiStageView
 import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiModelEntry
 import com.rizqing.blueoschibi.data.ChibiPrefs
 import com.rizqing.blueoschibi.data.HomeGridPresets
+import com.rizqing.blueoschibi.data.RenderQualityLabels
 import com.rizqing.blueoschibi.overlay.ChibiOverlayService
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.COUIScrollBehavior
@@ -97,7 +105,6 @@ import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Home
 import io.github.suqi8.coui.kmp.icon.extended.Layers
-import io.github.suqi8.coui.kmp.icon.extended.Phone
 import io.github.suqi8.coui.kmp.icon.extended.Photos
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.icon.extended.Settings as CouiSettingsIcon
@@ -120,13 +127,76 @@ enum class AppTab(val label: String) {
     About("About"),
 }
 
+private val SquarePhoneIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SquarePhone",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        // Crisp square-cornered smartphone silhouette matching ColorOS About Phone icon
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(6.5f, 3f)
+            lineTo(17.5f, 3f)
+            quadTo(19f, 3f, 19f, 4.5f)
+            lineTo(19f, 19.5f)
+            quadTo(19f, 21f, 17.5f, 21f)
+            lineTo(6.5f, 21f)
+            quadTo(5f, 21f, 5f, 19.5f)
+            lineTo(5f, 4.5f)
+            quadTo(5f, 3f, 6.5f, 3f)
+            close()
+        }
+        // Top speaker bar
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.7f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(10.2f, 6.2f)
+            lineTo(13.8f, 6.2f)
+        }
+        // Bottom indicator pill
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.7f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(10.5f, 17.8f)
+            lineTo(13.5f, 17.8f)
+        }
+    }.build()
+}
+
 @Composable
-fun MochyMusicIntro(onFinished: () -> Unit) {
+fun MochyMusicIntro(
+    config: ChibiConfig,
+    onFinished: () -> Unit,
+) {
     val popScale = remember { Animatable(0.35f) }
     val squashX = remember { Animatable(1.22f) }
     val squashY = remember { Animatable(0.78f) }
     val textAlpha = remember { Animatable(0f) }
     val textSlide = remember { Animatable(24f) }
+
+    val customIconBitmap = remember(config.introIconPath, config.introIconVersion) {
+        val f = config.introIconPath.takeIf { it.isNotEmpty() }?.let(::File)
+        if (f != null && f.isFile) {
+            try {
+                BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+    }
 
     val pulse = rememberInfiniteTransition(label = "mochy_pulse")
     val ringScale by pulse.animateFloat(
@@ -188,7 +258,7 @@ fun MochyMusicIntro(onFinished: () -> Unit) {
         delay(220)
         launch { textAlpha.animateTo(1f, tween(380)) }
         launch { textSlide.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-        delay(1150)
+        delay(1100)
         onFinished()
     }
 
@@ -214,7 +284,6 @@ fun MochyMusicIntro(onFinished: () -> Unit) {
             ) { onFinished() },
         contentAlignment = Alignment.Center,
     ) {
-        // Floating music notes dancing with mochy bounce
         val noteOffsets = listOf(-86.dp to -110.dp, 88.dp to -96.dp, 70.dp to 74.dp)
         val noteGlyphs = listOf("♪", "♫", "✦")
         noteOffsets.forEachIndexed { idx, (dx, dy) ->
@@ -238,7 +307,6 @@ fun MochyMusicIntro(onFinished: () -> Unit) {
             verticalArrangement = Arrangement.Center,
         ) {
             Box(contentAlignment = Alignment.Center) {
-                // Expanding music beat ring
                 Box(
                     modifier = Modifier
                         .size(136.dp)
@@ -248,7 +316,6 @@ fun MochyMusicIntro(onFinished: () -> Unit) {
                         .background(primary),
                 )
 
-                // Squishy mochi medallion
                 Box(
                     modifier = Modifier
                         .size(116.dp)
@@ -260,20 +327,30 @@ fun MochyMusicIntro(onFinished: () -> Unit) {
                         .background(primary.copy(alpha = 0.18f))
                         .padding(6.dp),
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_art),
-                        contentDescription = "BA Companion",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(28.dp)),
-                    )
+                    if (customIconBitmap != null) {
+                        Image(
+                            bitmap = customIconBitmap,
+                            contentDescription = "Intro Icon",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(28.dp)),
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_launcher_art),
+                            contentDescription = "BA Companion",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(28.dp)),
+                        )
+                    }
                 }
             }
 
             Spacer(Modifier.height(22.dp))
 
-            // Rhythmic music equalizer bars
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -310,7 +387,7 @@ fun MochyMusicIntro(onFinished: () -> Unit) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "COUI 17 • Ready for ${ChibiPrefs.deviceBrandName()}",
+                    text = "Tap anywhere to enter",
                     fontSize = 13.sp,
                     color = COUITheme.colorScheme.labelSecondary,
                 )
@@ -361,6 +438,20 @@ fun MainScreen(
         }
     }
 
+    val introIconLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val updated = ChibiPrefs.saveIntroIcon(context, uri)
+            if (updated != null) {
+                onConfigChange(updated)
+                statusBanner = "Updated launch intro icon."
+            } else {
+                statusBanner = "Could not load selected icon."
+            }
+        }
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
@@ -377,7 +468,7 @@ fun MainScreen(
             onConfigChange(updated)
             ChibiOverlayService.stop(context)
         } else if (!Settings.canDrawOverlays(context)) {
-            statusBanner = "Grant 'Display over other apps' permission for non-root screen overlay."
+            statusBanner = "Grant 'Display over other apps' permission for screen overlay."
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:${context.packageName}"),
@@ -434,7 +525,7 @@ fun MainScreen(
                         AppTab.Stage -> COUIIcons.Home
                         AppTab.Characters -> COUIIcons.Layers
                         AppTab.Settings -> COUIIcons.CouiSettingsIcon
-                        AppTab.About -> COUIIcons.Phone
+                        AppTab.About -> SquarePhoneIcon
                     }
                     FloatingNavigationBarItem(
                         selected = selectedTab == idx,
@@ -492,6 +583,12 @@ fun MainScreen(
                     onConfigChange(next)
                 },
                 onToggleOverlay = requestToggleOverlay,
+                onPickIntroIcon = {
+                    introIconLauncher.launch(arrayOf("image/*"))
+                },
+                onResetIntroIcon = {
+                    onConfigChange(ChibiPrefs.clearIntroIcon(context))
+                },
                 onOpenOverlayPermission = {
                     context.startActivity(
                         Intent(
@@ -499,6 +596,12 @@ fun MainScreen(
                             Uri.parse("package:${context.packageName}"),
                         ),
                     )
+                },
+                onOpenBatteryOptimization = {
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (_: Exception) {
+                    }
                 },
             )
             AppTab.About -> AboutTab(
@@ -568,7 +671,6 @@ private fun StageTab(
     ) {
         Spacer(Modifier.height(6.dp))
 
-        // Spacious Stage Canvas with zero overlapping pill clutter
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -664,7 +766,6 @@ private fun StageTab(
 
         Spacer(Modifier.height(10.dp))
 
-        // Clean, un-cramped horizontal Chip actions + Primary Floating Pet button
         Card(
             modifier = Modifier.fillMaxWidth(),
             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -808,15 +909,23 @@ private fun SettingsTab(
     statusBanner: String?,
     onUpdateConfig: ((ChibiConfig) -> ChibiConfig) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
+    onPickIntroIcon: () -> Unit,
+    onResetIntroIcon: () -> Unit,
     onOpenOverlayPermission: () -> Unit,
+    onOpenBatteryOptimization: () -> Unit,
 ) {
     val context = LocalContext.current
     val hasOverlayPerm = Settings.canDrawOverlays(context)
-    val fpsOptions = listOf("15 FPS (Battery)", "30 FPS (Balanced)", "60 FPS (Smooth)")
+    val ignoringBattery = remember {
+        val pm = context.getSystemService(PowerManager::class.java)
+        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+    }
+    val fpsOptions = listOf("15 FPS (Coolest)", "24 FPS (Smooth)", "30 FPS (Balanced)", "60 FPS (Max)")
     val fpsIndex = when {
         config.idleFps <= 15 -> 0
-        config.idleFps <= 30 -> 1
-        else -> 2
+        config.idleFps <= 24 -> 1
+        config.idleFps <= 30 -> 2
+        else -> 3
     }
     val soundOptions = listOf("Mute", "SFX Only", "SFX + Voices")
     val gridLabels = HomeGridPresets.map { it.label }
@@ -864,7 +973,7 @@ private fun SettingsTab(
                         checked = config.overlayEnabled,
                         onCheckedChange = onToggleOverlay,
                         title = "Floating Chibi Pet",
-                        summary = "Float all enabled chibis over apps",
+                        summary = "Keep chibis floating even when app is closed",
                     )
                 }
                 item {
@@ -898,9 +1007,9 @@ private fun SettingsTab(
                         value = config.touchAreaPct.toFloat(),
                         onValueChange = { v -> onUpdateConfig { it.copy(touchAreaPct = v.roundToInt()) } },
                         title = "Chibi Touch Area",
-                        summary = "Shrink hitbox to avoid misclicking apps",
+                        summary = "Adjust hitbox without cropping character view",
                         valueText = "${config.touchAreaPct}%",
-                        valueRange = 55f..130f,
+                        valueRange = 45f..130f,
                     )
                 }
                 item {
@@ -918,18 +1027,25 @@ private fun SettingsTab(
                         onClick = onOpenOverlayPermission,
                     )
                 }
+                item {
+                    ArrowPreference(
+                        title = "Keep Alive in Background",
+                        summary = if (ignoringBattery) "Unrestricted • Stays alive when app closed" else "Tap to allow background battery usage",
+                        onClick = onOpenBatteryOptimization,
+                    )
+                }
             }
         }
 
         item {
-            PreferenceCategory(title = "COUI 17 Monet & Theme")
+            PreferenceCategory(title = "Monet & Theme")
             CardListGroup {
                 item {
                     SwitchPreference(
                         checked = config.monetEnabled,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(monetEnabled = v) } },
                         title = "Monet Dynamic Theme",
-                        summary = "Extract ColorOS 17 palette from wallpaper or seed",
+                        summary = "Extract palette from wallpaper or seed color",
                     )
                 }
                 item {
@@ -958,7 +1074,23 @@ private fun SettingsTab(
                             checked = config.monetSpec2025,
                             onCheckedChange = { v -> onUpdateConfig { it.copy(monetSpec2025 = v) } },
                             title = "Monet 2025 Color Spec",
-                            summary = "Use modern ColorOS 17 tonal curves",
+                            summary = "Use modern tonal color curves",
+                        )
+                    }
+                }
+                item {
+                    ArrowPreference(
+                        title = "Custom Intro Icon",
+                        summary = if (config.introIconPath.isNotEmpty()) "Custom photo active • Tap to change" else "Pick custom photo for launch intro",
+                        onClick = onPickIntroIcon,
+                    )
+                }
+                if (config.introIconPath.isNotEmpty()) {
+                    item {
+                        ArrowPreference(
+                            title = "Reset Intro Icon",
+                            summary = "Restore default launch icon",
+                            onClick = onResetIntroIcon,
                         )
                     }
                 }
@@ -1051,8 +1183,36 @@ private fun SettingsTab(
         }
 
         item {
-            PreferenceCategory(title = "Renderer & Scale")
+            PreferenceCategory(title = "Performance & Renderer")
             CardListGroup {
+                item {
+                    OverlayDropdownPreference(
+                        items = RenderQualityLabels,
+                        selectedIndex = config.renderQuality,
+                        title = "Render Quality",
+                        summary = "Use Eco or Balanced to stay cool & smooth",
+                        onSelectedIndexChange = { idx ->
+                            onUpdateConfig { it.copy(renderQuality = idx) }
+                        },
+                    )
+                }
+                item {
+                    OverlayDropdownPreference(
+                        items = fpsOptions,
+                        selectedIndex = fpsIndex,
+                        title = "Idle Frame Rate",
+                        summary = "Sleeps between frames to save battery & heat",
+                        onSelectedIndexChange = { idx ->
+                            val fps = when (idx) {
+                                0 -> 15
+                                1 -> 24
+                                2 -> 30
+                                else -> 60
+                            }
+                            onUpdateConfig { it.copy(idleFps = fps) }
+                        },
+                    )
+                }
                 item {
                     SliderPreference(
                         value = config.sizeDp.toFloat(),
@@ -1079,22 +1239,6 @@ private fun SettingsTab(
                         onCheckedChange = { v -> onUpdateConfig { it.copy(unlitCel = v) } },
                         title = "Game Cel Look (Unlit)",
                         summary = "Flat anime colors without harsh shadows",
-                    )
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = fpsOptions,
-                        selectedIndex = fpsIndex,
-                        title = "Idle Frame Rate",
-                        summary = "60 FPS automatically when interacting",
-                        onSelectedIndexChange = { idx ->
-                            val fps = when (idx) {
-                                0 -> 15
-                                1 -> 30
-                                else -> 60
-                            }
-                            onUpdateConfig { it.copy(idleFps = fps) }
-                        },
                     )
                 }
                 item {
@@ -1154,7 +1298,6 @@ private fun AboutTab(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // ColorOS 17 "About device" Hero Banner Card with custom photo support
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -1286,7 +1429,7 @@ private fun AboutTab(
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         ) {
                             Text(
-                                text = "COUI 17 • ColorOS Companion",
+                                text = "v${BuildConfig.VERSION_NAME}",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
@@ -1300,7 +1443,7 @@ private fun AboutTab(
                             color = Color.White,
                         )
                         Text(
-                            text = "Non-Root 3D Stage & Overlay • v1.0.0",
+                            text = "Non-Root 3D Stage & Overlay",
                             fontSize = 12.5.sp,
                             color = Color.White.copy(alpha = 0.88f),
                         )
@@ -1309,22 +1452,21 @@ private fun AboutTab(
             }
         }
 
-        // ColorOS 17 2-column Bento Spec Cards
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AboutSpecTile(
-                    title = "UI System",
-                    value = "COUI 17",
-                    detail = if (config.monetEnabled) "Monet Active" else "Standard Palette",
+                    title = "Version",
+                    value = "v${BuildConfig.VERSION_NAME}",
+                    detail = "Build ${BuildConfig.VERSION_CODE}",
                     modifier = Modifier.weight(1f),
                 )
                 AboutSpecTile(
                     title = "3D Engine",
                     value = "Filament",
-                    detail = "v1.77.3 • ${if (config.unlitCel) "Unlit Cel" else "PBR"}",
+                    detail = "v1.77.3 • ${RenderQualityLabels[config.renderQuality].substringBefore(" ")}",
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1349,7 +1491,7 @@ private fun AboutTab(
         }
 
         item {
-            PreferenceCategory(title = "BlueOS Credits & Contributions")
+            PreferenceCategory(title = "Credits & Contributions")
             CardListGroup {
                 item {
                     ArrowPreference(
@@ -1361,7 +1503,7 @@ private fun AboutTab(
                 item {
                     ArrowPreference(
                         title = "COUI KMP by suqi8",
-                        summary = "ColorOS 17 Compose UI & Monet engine",
+                        summary = "ColorOS 17 Compose UI & Monet engine (v2.1.0)",
                         onClick = { onOpenUrl("https://github.com/suqi8/coui") },
                     )
                 }
@@ -1400,7 +1542,7 @@ private fun AboutTab(
                     item {
                         ArrowPreference(
                             title = "Reset to Default Banner",
-                            summary = "Restore ColorOS 17 gradient banner",
+                            summary = "Restore gradient banner",
                             onClick = onResetBanner,
                         )
                     }

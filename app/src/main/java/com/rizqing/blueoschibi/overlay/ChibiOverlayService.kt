@@ -1,6 +1,7 @@
 package com.rizqing.blueoschibi.overlay
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -64,8 +65,8 @@ import kotlin.math.sin
 
 /**
  * Non-rooted floating multi-chibi companion using Android TYPE_APPLICATION_OVERLAY windows.
- * Supports home-screen grid climbing (4x4, 4x5, 5x4, etc.), adjustable touch hitbox,
- * touch-through lock, IME keyboard auto-lift, and a full-screen non-touchable FX layer.
+ * Uses a full-size non-touchable 3D visual window (never crops character arms/props) paired with
+ * an adjustable invisible touch hitbox window, IME keyboard lift, grid climbing, and low-power pacing.
  */
 class ChibiOverlayService : Service() {
 
@@ -93,7 +94,7 @@ class ChibiOverlayService : Service() {
     private var loadedSig = ""
     private var running = false
     private var destroyed = false
-    private var lastFrame = 0L
+    private var lastFrameNanos = 0L
     private var lastDraw = 0L
     private var nextAutoTalk = 0L
 
@@ -156,10 +157,27 @@ class ChibiOverlayService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // Keep floating companion alive when user swipes the main app away from Recents
+        if (ChibiPrefs.load(this).overlayEnabled && Settings.canDrawOverlays(this)) {
+            val restartIntent = Intent(applicationContext, ChibiOverlayService::class.java)
+            val piFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(applicationContext, 77, restartIntent, piFlags)
+            } else {
+                PendingIntent.getService(applicationContext, 77, restartIntent, piFlags)
+            }
+            val am = getSystemService(ALARM_SERVICE) as? AlarmManager
+            am?.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 450L, pi)
+        }
+    }
+
     override fun onDestroy() {
         destroyed = true
         running = false
         main.removeCallbacksAndMessages(null)
+        Choreographer.getInstance().removeFrameCallback(frame)
         try {
             ChibiPrefs.unregisterListener(this, prefListener)
         } catch (_: Exception) {
@@ -297,7 +315,6 @@ class ChibiOverlayService : Service() {
             for (r in 0 until rows) {
                 val rowTop = topStart + r * rowStep + rowStep * 0.62f
                 if (rowTop < activeFloor - 36f) {
-                    // Full row shelf + split cell spans so chibis walk along launcher icon rows matching Cols x Rows
                     shelves += Shelf(sidePad, sidePad + totalW, rowTop, ground = false)
                     for (c in 0 until cols step 2) {
                         val endCol = min(cols, c + 2)
@@ -314,6 +331,8 @@ class ChibiOverlayService : Service() {
 
     private fun clearPets() {
         running = false
+        main.removeCallbacks(delayedTick)
+        Choreographer.getInstance().removeFrameCallback(frame)
         pets.forEach { it.destroy() }
         pets.clear()
         if (::fxOverlay.isInitialized) fxOverlay.clearAll()
@@ -356,19 +375,39 @@ class ChibiOverlayService : Service() {
         }
     }
 
-    private val frame = object : Choreographer.FrameCallback {
+    private val delayedTick: Runnable = Runnable {
+        if (running && !destroyed && pets.isNotEmpty()) {
+            Choreographer.getInstance().postFrameCallback(frame)
+        }
+    }
+
+    private val frame: Choreographer.FrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(nanos: Long) {
             if (!running || destroyed || pets.isEmpty()) {
                 running = false
                 return
             }
-            Choreographer.getInstance().postFrameCallback(this)
             val now = SystemClock.uptimeMillis()
             val busy = pets.any { it.isBusy() }
-            val fps = if (busy) 60 else cfg.idleFps.coerceIn(15, 60)
-            if (now - lastDraw < 1000 / fps - 2) return
-            val dt = ((now - lastFrame).coerceIn(1, 100)) / 1000f
-            lastFrame = now
+            val capFps = when (cfg.renderQuality) {
+                0 -> if (busy) 30 else min(cfg.idleFps, 18)
+                1 -> if (busy) 60 else min(cfg.idleFps, 24)
+                else -> if (busy) 60 else cfg.idleFps.coerceIn(15, 60)
+            }
+            val intervalMs = (1000L / capFps.coerceAtLeast(12)).coerceAtLeast(16L)
+            if (capFps >= 55) {
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                main.removeCallbacks(delayedTick)
+                main.postDelayed(delayedTick, intervalMs)
+            }
+            if (now - lastDraw < intervalMs - 3) return
+            val dt = if (lastFrameNanos == 0L) {
+                0.016f
+            } else {
+                ((nanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
+            }
+            lastFrameNanos = nanos
             lastDraw = now
 
             pets.forEach { it.stepAndDraw(dt, now, nanos) }
@@ -384,7 +423,9 @@ class ChibiOverlayService : Service() {
     private fun wake() {
         if (running || destroyed || pets.isEmpty()) return
         running = true
-        lastFrame = SystemClock.uptimeMillis()
+        lastFrameNanos = 0L
+        main.removeCallbacks(delayedTick)
+        Choreographer.getInstance().removeFrameCallback(frame)
         Choreographer.getInstance().postFrameCallback(frame)
     }
 
@@ -470,7 +511,7 @@ class ChibiOverlayService : Service() {
         }
     }
 
-    // ------------------------------------------------------------------ Per-Chibi Floating Window
+    // ------------------------------------------------------------------ Per-Chibi Windows (Visual + Separate Hitbox)
 
     @SuppressLint("ClickableViewAccessibility")
     private inner class OverlayPet(
@@ -479,14 +520,18 @@ class ChibiOverlayService : Service() {
         index: Int,
         total: Int,
     ) {
+        // Full-size non-touchable visual window so arms, hair, and props NEVER get cropped
         private val texture = TextureView(this@ChibiOverlayService).apply {
             isOpaque = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        private val root = object : FrameLayout(this@ChibiOverlayService) {
+        private val visualLp: WindowManager.LayoutParams
+
+        // Separate invisible adjustable touch target centered over the chibi
+        private val touchTarget = object : View(this@ChibiOverlayService) {
             override fun onTouchEvent(event: MotionEvent): Boolean = handleTouch(event)
         }
-        private val lp: WindowManager.LayoutParams
+        private val touchLp: WindowManager.LayoutParams
 
         private val scene: Scene = sg.engine.createScene()
         private val view = sg.engine.createView()
@@ -499,8 +544,20 @@ class ChibiOverlayService : Service() {
         private var vpW = 0
         private var vpH = 0
 
-        private var winW = calcWinW()
-        private var winH = calcWinH()
+        private var winW = calcVisualW()
+        private var winH = calcVisualH()
+        private var touchW = calcTouchW()
+        private var touchH = calcTouchH()
+        private var lastVisX = Int.MIN_VALUE
+        private var lastVisY = Int.MIN_VALUE
+        private var lastVisW = -1
+        private var lastVisH = -1
+        private var lastTouchX = Int.MIN_VALUE
+        private var lastTouchY = Int.MIN_VALUE
+        private var lastTouchW = -1
+        private var lastTouchH = -1
+        private var lastTouchFlags = -1
+
         private val screenWDp = screenWPx / density
         private var petX = 160f
         private var petY = groundShelf.top
@@ -567,28 +624,26 @@ class ChibiOverlayService : Service() {
             }
         }
 
-        private fun calcWinW(): Int {
-            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.55f, 1.3f)
-            return (cfg.sizeDp * (0.64f + 0.44f * scale) * density).toInt().coerceAtLeast(180)
+        private fun calcVisualW(): Int = (cfg.sizeDp * 1.65f * density).toInt().coerceAtLeast(220)
+        private fun calcVisualH(): Int = (cfg.sizeDp * 1.55f * density).toInt().coerceAtLeast(220)
+
+        private fun calcTouchW(): Int {
+            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.45f, 1.35f)
+            return (cfg.sizeDp * 0.72f * scale * density).toInt().coerceAtLeast(64)
         }
 
-        private fun calcWinH(): Int {
-            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.55f, 1.3f)
-            return (cfg.sizeDp * (0.76f + 0.44f * scale) * density).toInt().coerceAtLeast(210)
+        private fun calcTouchH(): Int {
+            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.45f, 1.35f)
+            return (cfg.sizeDp * 0.96f * scale * density).toInt().coerceAtLeast(72)
         }
 
-        private fun baseFlags(): Int {
+        private fun touchFlags(): Int {
             var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
             if (cfg.touchLocked) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             return flags
         }
 
         init {
-            root.addView(
-                texture,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-            )
-
             val nonGround = shelves.filter { !it.ground }
             currentShelf = if (nonGround.isNotEmpty() && index % 2 == 1) {
                 nonGround[(index * 2) % nonGround.size]
@@ -601,29 +656,37 @@ class ChibiOverlayService : Service() {
             petX = (currentShelf.l + mg + span * frac).coerceIn(currentShelf.l + mg, max(currentShelf.l + mg, currentShelf.r - mg))
             petY = currentShelf.top
 
-            lp = WindowManager.LayoutParams(
+            visualLp = WindowManager.LayoutParams(
                 winW,
                 winH,
                 overlayWindowType(),
-                baseFlags(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = ((petX * density) - winW / 2f).toInt()
-                y = ((petY * density) - winH + 14f * density).toInt()
             }
-            wm.addView(root, lp)
+            touchLp = WindowManager.LayoutParams(
+                touchW,
+                touchH,
+                overlayWindowType(),
+                touchFlags(),
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            wm.addView(texture, visualLp)
+            wm.addView(touchTarget, touchLp)
+            syncWindowPosition()
 
             view.scene = scene
             view.camera = camera
             view.blendMode = com.google.android.filament.View.BlendMode.TRANSLUCENT
             view.colorGrading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(sg.engine)
-            view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
-            view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
-                enabled = true
-                sampleCount = 4
-            }
+            view.isShadowingEnabled = false
             view.dithering = com.google.android.filament.View.Dithering.NONE
+            applyQuality()
             LightManager.Builder(LightManager.Type.DIRECTIONAL)
                 .color(1f, 1f, 1f).intensity(110_000f).direction(0.4f, -0.8f, -0.6f).build(sg.engine, lights[0])
             LightManager.Builder(LightManager.Type.DIRECTIONAL)
@@ -652,19 +715,44 @@ class ChibiOverlayService : Service() {
                 override fun onResized(width: Int, height: Int) {
                     val w = if (width > 0) width else texture.width
                     val h = if (height > 0) height else texture.height
-                    if (w > 0 && h > 0) {
-                        vpW = w
-                        vpH = h
-                        view.viewport = Viewport(0, 0, w, h)
-                    }
+                    syncSize(w, h)
                 }
             }
             if (texture.width > 0 && texture.height > 0) {
-                ui.setDesiredSize(texture.width, texture.height)
+                val (sw, sh) = scaledDims(texture.width, texture.height)
+                ui.setDesiredSize(sw, sh)
             }
             ui.attachTo(texture)
             syncSize(texture.width, texture.height)
             idle(SystemClock.uptimeMillis(), 900L + (index * 500L))
+        }
+
+        private fun scaleFactor(): Float = when (cfg.renderQuality) {
+            0 -> 0.65f
+            1 -> 0.85f
+            else -> 1.0f
+        }
+
+        private fun scaledDims(w: Int, h: Int): Pair<Int, Int> {
+            val s = scaleFactor()
+            return max(64, (w * s).toInt()) to max(64, (h * s).toInt())
+        }
+
+        private fun applyQuality() {
+            val high = cfg.renderQuality >= 2
+            view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
+            view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
+                enabled = high
+                sampleCount = if (high) 4 else 1
+            }
+            view.renderQuality = view.renderQuality.apply {
+                hdrColorBuffer = if (high) com.google.android.filament.View.QualityLevel.MEDIUM else com.google.android.filament.View.QualityLevel.LOW
+            }
+            vpW = 0
+            vpH = 0
+            if (texture.width > 0 && texture.height > 0) {
+                syncSize(texture.width, texture.height)
+            }
         }
 
         private fun margin() = max(cfg.sizeDp * 0.35f, 16f)
@@ -721,12 +809,12 @@ class ChibiOverlayService : Service() {
         }
 
         fun applyConfig() {
-            if (!root.isAttachedToWindow) return
-            winW = calcWinW()
-            winH = calcWinH()
-            lp.width = winW
-            lp.height = winH
-            lp.flags = baseFlags()
+            if (!texture.isAttachedToWindow) return
+            winW = calcVisualW()
+            winH = calcVisualH()
+            touchW = calcTouchW()
+            touchH = calcTouchH()
+            applyQuality()
             if (currentShelf !in shelves && state != HELD) {
                 currentShelf = landing(petX, petY)
                 petY = min(petY, groundShelf.top)
@@ -735,23 +823,57 @@ class ChibiOverlayService : Service() {
         }
 
         private fun syncWindowPosition() {
-            if (!root.isAttachedToWindow) return
+            if (!texture.isAttachedToWindow) return
             val sitExtra = if (state == SIT) cfg.sizeDp * (cfg.sitDepthPct / 100f) else 0f
-            lp.x = ((petX * density) - winW / 2f).toInt()
-            lp.y = (((petY + sitExtra) * density) - winH + 14f * density).toInt()
-            try {
-                wm.updateViewLayout(root, lp)
-            } catch (_: Exception) {
+            val footPxY = (petY + sitExtra) * density
+            val centerPxX = petX * density
+
+            val vx = (centerPxX - winW / 2f).toInt()
+            val vy = (footPxY - winH + 14f * density).toInt()
+            if (vx != lastVisX || vy != lastVisY || winW != lastVisW || winH != lastVisH) {
+                visualLp.x = vx
+                visualLp.y = vy
+                visualLp.width = winW
+                visualLp.height = winH
+                lastVisX = vx
+                lastVisY = vy
+                lastVisW = winW
+                lastVisH = winH
+                try {
+                    wm.updateViewLayout(texture, visualLp)
+                } catch (_: Exception) {
+                }
+            }
+
+            val tFlags = touchFlags()
+            val tx = (centerPxX - touchW / 2f).toInt()
+            val ty = (footPxY - touchH + 6f * density).toInt()
+            if (tx != lastTouchX || ty != lastTouchY || touchW != lastTouchW || touchH != lastTouchH || tFlags != lastTouchFlags) {
+                touchLp.x = tx
+                touchLp.y = ty
+                touchLp.width = touchW
+                touchLp.height = touchH
+                touchLp.flags = tFlags
+                lastTouchX = tx
+                lastTouchY = ty
+                lastTouchW = touchW
+                lastTouchH = touchH
+                lastTouchFlags = tFlags
+                try {
+                    if (touchTarget.isAttachedToWindow) wm.updateViewLayout(touchTarget, touchLp)
+                } catch (_: Exception) {
+                }
             }
         }
 
         private fun syncSize(w: Int, h: Int) {
             if (w <= 0 || h <= 0) return
-            if (vpW != w || vpH != h) {
-                vpW = w
-                vpH = h
-                view.viewport = Viewport(0, 0, w, h)
-                ui.setDesiredSize(w, h)
+            val (sw, sh) = scaledDims(w, h)
+            if (vpW != sw || vpH != sh) {
+                vpW = sw
+                vpH = sh
+                view.viewport = Viewport(0, 0, sw, sh)
+                ui.setDesiredSize(sw, sh)
             }
         }
 
@@ -951,7 +1073,7 @@ class ChibiOverlayService : Service() {
             if (cfg.touchLocked) return false
             val x = ev.x / density
             val y = ev.y / density
-            val hDp = winH / density
+            val tHDp = touchH / density
             val now = SystemClock.uptimeMillis()
             val slop = ViewConfiguration.get(this@ChibiOverlayService).scaledTouchSlop / density
 
@@ -971,7 +1093,7 @@ class ChibiOverlayService : Service() {
                     downTime = now
                     patting = false
                     held = false
-                    onHead = cfg.pat && y < (hDp - 14f - cfg.sizeDp * 0.42f)
+                    onHead = cfg.pat && y < tHDp * 0.48f
                     main.postDelayed(holdRun, 290)
                     return true
                 }
@@ -987,7 +1109,7 @@ class ChibiOverlayService : Service() {
 
                     val moved = hypot(x - downX, y - downY)
                     if (patting) {
-                        stroke(x)
+                        stroke(ev.rawX / density)
                         if (fxAttached) fxOverlay.hand(ev.rawX / density, ev.rawY / density)
                         return true
                     }
@@ -1000,7 +1122,7 @@ class ChibiOverlayService : Service() {
                     if (onHead && moved > 4f) {
                         main.removeCallbacks(holdRun)
                         patting = true
-                        stroke(x)
+                        stroke(ev.rawX / density)
                         if (fxAttached) fxOverlay.hand(ev.rawX / density, ev.rawY / density)
                         return true
                     }
@@ -1072,24 +1194,23 @@ class ChibiOverlayService : Service() {
             return false
         }
 
-        private fun stroke(px: Float) {
+        private fun stroke(rawXDp: Float) {
             val now = SystemClock.uptimeMillis()
-            val center = (winW / density) * 0.5f
             if (!patOn) {
                 patOn = true
                 strokes = 0
                 dir = 0f
-                lastPatX = px
+                lastPatX = rawXDp
                 face = 0f
             }
-            patOff = ((px - center) / (cfg.sizeDp * 0.28f)).coerceIn(-1f, 1f)
-            val d = sign(px - lastPatX)
-            if (d != 0f && d != dir && abs(px - lastPatX) > 2f) {
+            patOff = ((rawXDp - petX) / (cfg.sizeDp * 0.28f)).coerceIn(-1f, 1f)
+            val d = sign(rawXDp - lastPatX)
+            if (d != 0f && d != dir && abs(rawXDp - lastPatX) > 2f) {
                 dir = d
                 strokes++
                 bob = 1f
             }
-            lastPatX = px
+            lastPatX = rawXDp
             if (strokes >= 2 && now - heartAt > 1000L) {
                 heartAt = now
                 if (fxAttached) fxOverlay.emote(ChibiFxView.EMOTE_HEART) { anchor() }
@@ -1100,7 +1221,11 @@ class ChibiOverlayService : Service() {
         fun destroy() {
             main.removeCallbacks(holdRun)
             try {
-                if (root.isAttachedToWindow) wm.removeView(root)
+                if (texture.isAttachedToWindow) wm.removeView(texture)
+            } catch (_: Exception) {
+            }
+            try {
+                if (touchTarget.isAttachedToWindow) wm.removeView(touchTarget)
             } catch (_: Exception) {
             }
             ui.detach()
