@@ -9,7 +9,7 @@ kotlin {
 
 android {
     namespace = "com.rizqing.blueoschibi"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.rizqing.blueoschibi"
