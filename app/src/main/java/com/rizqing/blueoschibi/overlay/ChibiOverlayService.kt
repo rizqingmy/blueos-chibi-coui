@@ -43,6 +43,8 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.core.app.NotificationCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -63,6 +65,7 @@ import com.rizqing.blueoschibi.R
 import com.rizqing.blueoschibi.chibi.ChibiAudio
 import com.rizqing.blueoschibi.chibi.ChibiFxView
 import com.rizqing.blueoschibi.chibi.ChibiGlbHelper
+import com.rizqing.blueoschibi.data.AppLogger
 import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiPrefs
 import com.rizqing.blueoschibi.data.ChibiStrings
@@ -100,6 +103,11 @@ class ChibiOverlayService : Service() {
     private lateinit var surfaceView: SurfaceView
     private lateinit var fxOverlay: ChibiFxView
     private var stageAttached = false
+    private var imeProbe: View? = null
+    private var currentKeyboardHeightPx = 0
+    private var lastLoggedInsetProbePx = -1
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var imeBridgeJob: Job? = null
 
     // Bounded overlay window rect (strictly < 70% of screen area to avoid ColorOS/OxygenOS warning)
     private var stageXPx = 0
@@ -288,7 +296,11 @@ class ChibiOverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 val tl = PowerManager.OnThermalStatusChangedListener { status ->
-                    thermalThrottled = status >= PowerManager.THERMAL_STATUS_MODERATE
+                    val next = status >= PowerManager.THERMAL_STATUS_MODERATE
+                    if (next != thermalThrottled) {
+                        thermalThrottled = next
+                        AppLogger.i("FILAMENT", "Thermal status=$status, throttled=$next")
+                    }
                 }
                 thermalListener = tl
                 powerMgr?.addThermalStatusListener(tl)
@@ -303,7 +315,13 @@ class ChibiOverlayService : Service() {
             startForeground(NOTIF_ID, buildNotification())
         }
         attachStageOverlay()
+        attachImeProbe()
         registerSystemReactions()
+        imeBridgeJob = serviceScope.launch {
+            ImeStateBridge.keyboardHeightPx.collect { kbPx ->
+                onKeyboardHeightUpdated(kbPx)
+            }
+        }
         rebuildShelves()
         ChibiPrefs.registerListener(this, prefListener)
         applyForegroundVisibility()
@@ -331,6 +349,7 @@ class ChibiOverlayService : Service() {
                 ChibiPrefs.update(this) { it.copy(overlayEnabled = false) }
                 clearPets()
                 detachStageOverlay()
+                detachImeProbe()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 } else {
@@ -377,6 +396,8 @@ class ChibiOverlayService : Service() {
     override fun onDestroy() {
         destroyed = true
         running = false
+        imeBridgeJob?.cancel()
+        serviceScope.cancel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             (thermalListener as? PowerManager.OnThermalStatusChangedListener)?.let { tl ->
                 try {
@@ -395,6 +416,7 @@ class ChibiOverlayService : Service() {
         }
         clearPets()
         detachStageOverlay()
+        detachImeProbe()
         gl?.destroy()
         gl = null
         if (::audio.isInitialized) audio.release()
@@ -473,9 +495,96 @@ class ChibiOverlayService : Service() {
             stageAttached = true
             stageRoot.alpha = (cfg.characterOpacityPct / 100f).coerceIn(0.2f, 1f)
             fxOverlay.setOriginOffsetDp(stageXPx / density, stageYPx / density)
+            AppLogger.i(
+                "OVERLAY",
+                "Attached stage overlay bounds=(0,$stageYPx,${stageWPx}x$stageHPx) flags=NOT_FOCUSABLE|NOT_TOUCHABLE|LAYOUT_NO_LIMITS",
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed attaching bounded stage overlay", e)
+            AppLogger.w("OVERLAY", "Failed attaching stage overlay", e)
         }
+    }
+
+    private fun attachImeProbe() {
+        if (imeProbe != null) return
+        val probe = View(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val lp = WindowManager.LayoutParams(
+            1,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.END or Gravity.TOP
+            @Suppress("DEPRECATION")
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        val thresholdPx = (120f * density).toInt()
+        ViewCompat.setOnApplyWindowInsetsListener(probe) { v, insets ->
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val layoutDiff = if (v.height in 1 until screenHPx) (screenHPx - v.height) else 0
+            val detected = maxOf(
+                if (imeBottom > thresholdPx) imeBottom else 0,
+                if (layoutDiff > thresholdPx) layoutDiff else 0,
+            )
+            if (detected != lastLoggedInsetProbePx) {
+                lastLoggedInsetProbePx = detected
+                AppLogger.i("IME", "InsetProbe detected imeHeight=$detected (insets=$imeBottom, layoutDiff=$layoutDiff)")
+            }
+            ImeStateBridge.updateInsetProbeHeight(detected)
+            insets
+        }
+        probe.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val rootInsets = ViewCompat.getRootWindowInsets(v)
+            val imeBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            val layoutDiff = if (v.height in 1 until screenHPx) (screenHPx - v.height) else 0
+            val detected = maxOf(
+                if (imeBottom > thresholdPx) imeBottom else 0,
+                if (layoutDiff > thresholdPx) layoutDiff else 0,
+            )
+            if (detected != lastLoggedInsetProbePx) {
+                lastLoggedInsetProbePx = detected
+                AppLogger.i("IME", "InsetProbe detected imeHeight=$detected (layoutChange h=${v.height}, screenH=$screenHPx)")
+            }
+            ImeStateBridge.updateInsetProbeHeight(detected)
+        }
+
+        try {
+            wm.addView(probe, lp)
+            imeProbe = probe
+            ViewCompat.requestApplyInsets(probe)
+            AppLogger.i("IME", "Attached FLAG_ALT_FOCUSABLE_IM inset probe")
+        } catch (e: Exception) {
+            AppLogger.w("IME", "Failed attaching IME inset probe", e)
+        }
+    }
+
+    private fun detachImeProbe() {
+        val probe = imeProbe ?: return
+        imeProbe = null
+        try {
+            wm.removeView(probe)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onKeyboardHeightUpdated(newKbPx: Int) {
+        val oldKbPx = currentKeyboardHeightPx
+        if (oldKbPx == newKbPx) return
+        currentKeyboardHeightPx = newKbPx
+        rebuildShelves()
+        val floorYPx = (groundShelf.top * density).toInt()
+        AppLogger.i("IME", "Floor updated: kb=$newKbPx, floorY=$floorYPx, source=${ImeStateBridge.lastSource}")
+        for (i in 0 until pets.size) {
+            pets[i].onKeyboardChanged(oldKbPx, newKbPx)
+        }
+        syncStageBounds()
+        wake()
     }
 
     private fun detachStageOverlay() {
@@ -498,8 +607,11 @@ class ChibiOverlayService : Service() {
         val screenHDp = screenHPx / density
         val leftEdge = safeLeftDp + 16f
         val rightEdge = max(leftEdge + 80f, screenWDp - safeRightDp - 16f)
-        val safeMarginBottom = max(safeBottomDp + 24f, cfg.bottomSafeMarginDp.toFloat())
-        val activeFloor = (screenHDp - safeMarginBottom).coerceAtLeast(minSafeTopY())
+        val userBottomSafeMarginPx = max((safeBottomDp + 24f) * density, cfg.bottomSafeMarginDp * density)
+        val kbPx = if (cfg.keyboardLift) currentKeyboardHeightPx.toFloat() else 0f
+        val effectiveBottomMarginPx = maxOf(userBottomSafeMarginPx, kbPx)
+        val dynamicFloorY = (screenHPx - effectiveBottomMarginPx).coerceAtLeast(minSafeTopY() * density)
+        val activeFloor = dynamicFloorY / density
 
         shelves.clear()
         groundShelf = Shelf(leftEdge, rightEdge, activeFloor, ground = true)
@@ -572,6 +684,7 @@ class ChibiOverlayService : Service() {
                     if (destroyed || sig != loadedSig) return@post
                     val sharedGl = gl ?: SharedSceneGl().also { gl = it }
                     val model = sharedGl.loadModel(buf, entry.displayName) ?: return@post
+                    AppLogger.i("GLB", "Loaded ${entry.displayName}: scale=${"%.2f".format(model.normalizedScale(cfg.sizeDp.toFloat()))}")
                     val pet = OverlayPet(sharedGl, model, idx, total)
                     pet.setTouchVisible(!inAppForeground)
                     pets += pet
@@ -678,6 +791,7 @@ class ChibiOverlayService : Service() {
                 stageYPx = newY
                 stageLp.y = newY
                 fxOverlay.setOriginOffsetDp(stageXPx / density, newY / density)
+                AppLogger.i("OVERLAY", "Stage bounds lifted: y=$newY, h=$stageHPx")
                 try {
                     if (stageRoot.isAttachedToWindow) wm.updateViewLayout(stageRoot, stageLp)
                 } catch (_: Exception) {
@@ -749,6 +863,7 @@ class ChibiOverlayService : Service() {
 
     private fun triggerSystemReaction(kind: String, emote: Int, hop: Boolean = false, dance: Boolean = false) {
         if (destroyed || inAppForeground || pets.isEmpty()) return
+        AppLogger.i("REACTION", "Triggered reaction=$kind hop=$hop dance=$dance")
         main.post {
             if (destroyed || inAppForeground || pets.isEmpty()) return@post
             for (i in 0 until pets.size) {
@@ -938,6 +1053,7 @@ class ChibiOverlayService : Service() {
                 .color(0.85f, 0.9f, 1f).intensity(45_000f).direction(-0.5f, -0.2f, -0.8f).build(engine, lights[1])
             scene.addEntities(lights)
             camera.lookAt(0.0, 0.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+            AppLogger.i("FILAMENT", "SharedSceneGl initialized (lowPower=${lowPowerEffective()}, thermal=$thermalThrottled)")
 
             ui.isOpaque = false
             ui.renderCallback = object : UiHelper.RendererCallback {
@@ -1213,11 +1329,13 @@ class ChibiOverlayService : Service() {
 
         fun isBusy() = patOn || held || fade < 1f || state in BUSY_STATES
 
-        fun onKeyboardChanged(wasOpen: Boolean, nowOpen: Boolean) {
+        fun onKeyboardChanged(oldKbPx: Int, newKbPx: Int) {
             if (held) return
-            val floorTop = groundShelf.top
-            if (nowOpen && cfg.keyboardLift) {
-                if (petY > floorTop - 4f || currentShelf.top > floorTop - 4f) {
+            val kbActive = newKbPx > 0 && cfg.keyboardLift
+            val wasOpen = oldKbPx > 0 && cfg.keyboardLift
+            val maxAllowedY = if (kbActive) (groundShelf.top - 8f).coerceAtLeast(minSafeTopY()) else groundShelf.top
+            if (kbActive) {
+                if (petY > maxAllowedY || currentShelf.top > maxAllowedY) {
                     if (!wasOpen) {
                         wasLiftedByIme = true
                         preImeY = petY
@@ -1227,15 +1345,16 @@ class ChibiOverlayService : Service() {
                     hx0 = petX
                     hy0 = petY
                     targetX = petX.coerceIn(groundShelf.l + margin(), max(groundShelf.l + margin(), groundShelf.r - margin()))
-                    currentShelf = groundShelf
+                    currentShelf = groundShelf.copy(top = maxAllowedY)
                     state = HOP
                     start = SystemClock.uptimeMillis()
-                    hopArc = max(28f, abs(hy0 - floorTop) * 0.45f)
-                    hopDur = 340f
+                    hopArc = max(24f, abs(hy0 - maxAllowedY) * 0.35f)
+                    hopDur = 300f
                     face = 0f
                     play(if (model.hop >= 0) model.hop else model.idle, model.hop < 0)
+                    AppLogger.i("IME", "Chibi lifted: petY=${(petY * density).toInt()} -> targetFloor=${(maxAllowedY * density).toInt()}")
                 }
-            } else if (!nowOpen && wasLiftedByIme) {
+            } else if (!kbActive && wasLiftedByIme) {
                 wasLiftedByIme = false
                 val destShelf = if (preImeShelf in shelves) preImeShelf else groundShelf
                 hx0 = petX
@@ -1396,7 +1515,15 @@ class ChibiOverlayService : Service() {
             val minX = safeLeftDp + margin()
             val maxX = max(minX + 10f, screenWDp - safeRightDp - margin())
             val minY = minSafeTopY()
-            val maxY = groundShelf.top
+            val kbActive = currentKeyboardHeightPx > 0 && cfg.keyboardLift
+            val maxY = if (kbActive) (groundShelf.top - 8f).coerceAtLeast(minY) else groundShelf.top
+
+            if (kbActive && state != HELD && state != HOP && petY > maxY) {
+                petY += (maxY - petY) * min(1f, dt * 14f)
+                if (abs(petY - maxY) < 1f) petY = maxY
+                if (currentShelf.top > maxY) currentShelf = groundShelf.copy(top = maxY)
+                syncTouchPosition()
+            }
 
             when (state) {
                 HELD -> {
@@ -1416,8 +1543,9 @@ class ChibiOverlayService : Service() {
                     vy += 2400f * dt
                     petY = (petY + vy * dt).coerceAtLeast(minY)
                     currentShelf = landing(petX, petY - 4f)
-                    if (petY >= currentShelf.top) {
-                        petY = currentShelf.top
+                    val dropFloor = min(currentShelf.top, maxY)
+                    if (petY >= dropFloor) {
+                        petY = dropFloor
                         petX = petX.coerceIn(
                             max(minX, currentShelf.l + margin()),
                             max(minX, min(maxX, currentShelf.r - margin())),

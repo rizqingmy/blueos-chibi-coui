@@ -245,6 +245,7 @@ object ChibiGlbHelper {
 
         private fun has(i: Int) = i in names.indices
         fun duration(i: Int): Float = if (!has(i)) 1f else animator.getAnimationDuration(i).coerceAtLeast(0.05f)
+        fun normalizedScale(sizeDp: Float): Float = (sizeDp / bounds.height.coerceAtLeast(0.25f)).coerceIn(1f, 360f)
 
         private val tm = engine.transformManager
         private val head = asset.getFirstEntityByName("Bip001 Head").let { if (it != 0) it else asset.getFirstEntityByName("Head") }

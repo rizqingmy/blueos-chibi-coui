@@ -1281,6 +1281,18 @@ private fun SettingsTab(
 
     val styleNames = MonetPaletteStyles.map { it.first }
     val swatchColors = listOf(Color(0xFF128AFA)) + SeedColors.drop(1).mapNotNull { it.second }
+    var showBugReportDialog by remember { mutableStateOf(false) }
+    var a11yImeEnabled by remember { mutableStateOf(com.rizqing.blueoschibi.overlay.ImeStateBridge.isEnabled(context)) }
+    LaunchedEffect(Unit) {
+        a11yImeEnabled = com.rizqing.blueoschibi.overlay.ImeStateBridge.isEnabled(context)
+    }
+
+    if (showBugReportDialog) {
+        BugReportLogDialog(
+            isBm = strings.isBm,
+            onDismiss = { showBugReportDialog = false },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -1355,6 +1367,34 @@ private fun SettingsTab(
                     )
                 }
                 item {
+                    SwitchPreference(
+                        checked = config.keyboardLift,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(keyboardLift = v) } },
+                        title = if (strings.isBm) "Terapung Atas Papan Kekunci" else "Float Above Keyboard",
+                        summary = if (strings.isBm) {
+                            "Angkat chibi secara automatik bila papan kekunci dibuka"
+                        } else {
+                            "Automatically lift chibis above the on-screen keyboard"
+                        },
+                    )
+                }
+                item {
+                    ArrowPreference(
+                        title = if (strings.isBm) "Enjin Kebolehcapaian IME (Pilihan)" else "Accessibility IME Engine (Optional)",
+                        summary = if (a11yImeEnabled) {
+                            if (strings.isBm) "Aktif • Enjin dwi-pengesan berjalan" else "Enabled • Dual-engine detection active"
+                        } else {
+                            if (strings.isBm) "Ketik untuk aktifkan pengesanan tambahan" else "Tap to enable secondary IME window detector"
+                        },
+                        onClick = {
+                            try {
+                                context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            } catch (_: Exception) {
+                            }
+                        },
+                    )
+                }
+                item {
                     SliderPreference(
                         value = config.touchAreaPct.toFloat(),
                         onValueChange = { v -> onUpdateConfig { it.copy(touchAreaPct = v.roundToInt()) } },
@@ -1406,6 +1446,16 @@ private fun SettingsTab(
                     title = strings.replayTutorial,
                     summary = strings.replayTutorialSummary,
                     onClick = onReplayTutorial,
+                )
+                Coui17Hairline(config = config)
+                ArrowPreference(
+                    title = if (strings.isBm) "Laporan & Log Ralat" else "Bug Report & Logs",
+                    summary = if (strings.isBm) {
+                        "Lihat log sistem dan eksport .TXT / .JSON"
+                    } else {
+                        "Inspect live diagnostics & export .TXT / .JSON report"
+                    },
+                    onClick = { showBugReportDialog = true },
                 )
             }
         }
@@ -1866,6 +1916,7 @@ private fun AboutTab(
     }
 
     var showEditProfile by remember { mutableStateOf(false) }
+    var showBugReportDialog by remember { mutableStateOf(false) }
     var profileNameDraft by remember(config.userName) { mutableStateOf(config.userName) }
     var profileIdDraft by remember(config.profileId) {
         mutableStateOf(config.profileId.removePrefix("USR#"))
@@ -1878,6 +1929,13 @@ private fun AboutTab(
     )
     val flipMotionBlurDp = ((1f - abs(heroRotation - 90f) / 90f).coerceIn(0f, 1f) * 10f).dp
     val density = LocalDensity.current.density
+
+    if (showBugReportDialog) {
+        BugReportLogDialog(
+            isBm = strings.isBm,
+            onDismiss = { showBugReportDialog = false },
+        )
+    }
 
     if (showEditProfile) {
         Dialog(
@@ -2503,6 +2561,23 @@ private fun AboutTab(
                         },
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        item {
+            Coui17SectionHeader(title = if (strings.isBm) "Diagnostik" else "Diagnostics")
+            CardListGroup {
+                item {
+                    ArrowPreference(
+                        title = if (strings.isBm) "Laporan & Log Ralat" else "Bug Report & Logs",
+                        summary = if (strings.isBm) {
+                            "Papar log masa nyata & kongsi .TXT / .JSON"
+                        } else {
+                            "View live logs & share .TXT / .JSON report"
+                        },
+                        onClick = { showBugReportDialog = true },
                     )
                 }
             }
