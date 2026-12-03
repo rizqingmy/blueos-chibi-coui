@@ -215,10 +215,13 @@ object ChibiGlbHelper {
             Regex("(\\d+_)?Normal_Walk(_Ing)?", RX_I),
             Regex("Move_Ing(01)?", RX_I),
             Regex("Walk(ing)?", RX_I),
-            Regex(".*walk(?!.*(start|end|stop)).*", RX_I),
-            Regex(".*move(?!.*(start|end|stop)).*", RX_I),
+            Regex("Move", RX_I),
+            Regex("Run", RX_I),
+            Regex(".*(walk|move|run)(?!.*(start|end|stop)).*", RX_I),
             Regex(".*walk.*", RX_I),
-        ).let { if (it < 0) idle else it }
+        ).let { matched ->
+            if (matched >= 0) matched else names.indices.firstOrNull { it != idle } ?: idle
+        }
         val react = find(
             Regex("(\\d+_)?Cafe_Reaction", RX_I),
             Regex("Victory_End(_Random)?", RX_I),
@@ -326,7 +329,8 @@ object ChibiGlbHelper {
             }
             animator.updateBoneMatrices()
 
-            val k = sizeDp / bounds.height
+            val safeHeight = bounds.height.coerceAtLeast(0.25f)
+            val k = (sizeDp / safeHeight).coerceIn(1f, 360f)
             Matrix.setIdentityM(m, 0)
             Matrix.translateM(m, 0, px, py, pz)
             Matrix.rotateM(m, 0, Math.toDegrees(tilt.toDouble()).toFloat(), 1f, 0f, 0f)

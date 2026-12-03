@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -18,6 +19,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -60,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -78,6 +81,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +90,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -137,6 +143,7 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -1652,13 +1659,32 @@ private fun SettingsTab(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    ColorSwatchPicker(
-                        colors = swatchColors,
-                        selectedIndex = config.seedColorIndex,
-                        onSwatchSelected = { idx ->
-                            onUpdateConfig { it.copy(seedColorIndex = idx) }
-                        },
-                    )
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) {
+                        items(swatchColors.size) { idx ->
+                            val swatch = swatchColors[idx]
+                            val selected = config.seedColorIndex == idx
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(2.5.dp, Color.White, CircleShape)
+                                        } else {
+                                            Modifier.border(1.dp, Color(0x33FFFFFF), CircleShape)
+                                        },
+                                    )
+                                    .clickable {
+                                        onUpdateConfig { it.copy(seedColorIndex = idx) }
+                                    },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1878,9 +1904,150 @@ private fun AboutTab(
         if (mdl.startsWith(brand, ignoreCase = true)) mdl else "$brand $mdl"
     }
 
+    var showEditProfile by remember { mutableStateOf(false) }
+    var profileNameDraft by remember(config.userName) { mutableStateOf(config.userName) }
+    var profileIdDraft by remember(config.profileId) {
+        mutableStateOf(config.profileId.removePrefix("USR#"))
+    }
+    var heroFlipped by remember { mutableStateOf(false) }
+    val heroRotation by animateFloatAsState(
+        targetValue = if (heroFlipped) 180f else 0f,
+        animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing),
+        label = "about_hero_flip",
+    )
+    val flipMotionBlurDp = ((1f - abs(heroRotation - 90f) / 90f).coerceIn(0f, 1f) * 10f).dp
+    val density = LocalDensity.current.density
+
+    if (showEditProfile) {
+        Dialog(
+            onDismissRequest = { showEditProfile = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            val dialogView = LocalView.current
+            DisposableEffect(dialogView) {
+                val window = (dialogView.parent as? DialogWindowProvider)?.window
+                if (window != null) {
+                    window.setDimAmount(0.6f)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                            window.attributes = window.attributes.apply {
+                                blurBehindRadius = 40
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                onDispose {}
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xEB14141A))
+                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(26.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = if (strings.isBm) "Ubah Profil" else "Edit Profile",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    TextField(
+                        value = profileNameDraft,
+                        onValueChange = { profileNameDraft = it },
+                        label = "Display Name (e.g. Sensei)",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextField(
+                            value = profileIdDraft,
+                            onValueChange = { raw ->
+                                profileIdDraft = raw.uppercase().filter { it.isLetterOrDigit() }.take(12)
+                            },
+                            label = "Profile Tag (USR#...)",
+                            useLabelAsPlaceholder = true,
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            text = "Random",
+                            onClick = {
+                                val hex = ((System.currentTimeMillis() xor (Math.random() * 1_000_000).toLong()) and 0xFFFFFFL)
+                                    .toString(16).uppercase().padStart(6, '0')
+                                profileIdDraft = hex
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            text = if (strings.isBm) "Tukar Foto" else "Change Avatar",
+                            onClick = onPickAvatar,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (avatarBitmap != null) {
+                            TextButton(
+                                text = "Reset",
+                                onClick = onResetAvatar,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            text = if (strings.isBm) "Batal" else "Cancel",
+                            onClick = { showEditProfile = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            text = if (strings.isBm) "Simpan" else "Save",
+                            onClick = {
+                                val cleanName = profileNameDraft.trim().ifBlank { "Sensei" }
+                                val cleanTag = profileIdDraft.trim().uppercase().filter { it.isLetterOrDigit() }
+                                    .ifBlank { config.profileId.removePrefix("USR#") }
+                                onUpdateConfig {
+                                    it.copy(
+                                        userName = cleanName,
+                                        profileId = "USR#$cleanTag",
+                                    )
+                                }
+                                showEditProfile = false
+                            },
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val blurUnderlying = if (showEditProfile && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(12.dp)
+    } else {
+        Modifier
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .then(blurUnderlying)
             .then(scrollModifier),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -1891,413 +2058,356 @@ private fun AboutTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            var showEditProfile by remember { mutableStateOf(false) }
-            var profileNameDraft by remember(config.userName) { mutableStateOf(config.userName) }
             val dark = isCouiDark(config)
             val statCardBg = if (dark) Color(0xFF141418) else couiCardSurface(config)
-
-            if (showEditProfile) {
-                Dialog(onDismissRequest = { showEditProfile = false }) {
-                    Coui17GroupedCard(config = config, cornerRadius = 26.dp) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                text = if (strings.isBm) "Ubah Profil" else "Edit Profile",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = COUITheme.colorScheme.labelPrimary,
-                            )
-                            TextField(
-                                value = profileNameDraft,
-                                onValueChange = { profileNameDraft = it },
-                                label = "Sensei",
-                                useLabelAsPlaceholder = true,
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TextButton(
-                                    text = if (strings.isBm) "Tukar Foto" else "Change Avatar",
-                                    onClick = onPickAvatar,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (avatarBitmap != null) {
-                                    TextButton(
-                                        text = "Reset",
-                                        onClick = onResetAvatar,
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TextButton(
-                                    text = if (strings.isBm) "Batal" else "Cancel",
-                                    onClick = { showEditProfile = false },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    text = if (strings.isBm) "Simpan" else "Save",
-                                    onClick = {
-                                        onUpdateConfig { it.copy(userName = profileNameDraft.trim().ifBlank { "Sensei" }) }
-                                        showEditProfile = false
-                                    },
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
+            val flipBlurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && flipMotionBlurDp > 0.2.dp) {
+                Modifier.blur(flipMotionBlurDp)
+            } else {
+                Modifier
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(if (dark) Color(0xFF0E0E13) else couiCardSurface(config))
-                    .border(1.dp, couiGlassBorderBrush(dark), RoundedCornerShape(26.dp)),
-            ) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val step = 18.dp.toPx()
-                    val dotColor = if (dark) Color(0x16FFFFFF) else Color(0x12000000)
-                    var x = step * 0.5f
-                    while (x < size.width) {
-                        var y = step * 0.5f
-                        while (y < size.height) {
-                            drawCircle(color = dotColor, radius = 1.dp.toPx(), center = Offset(x, y))
-                            y += step
-                        }
-                        x += step
+                    .graphicsLayer {
+                        rotationY = heroRotation
+                        cameraDistance = 12f * density
                     }
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                ) {
+                    .then(flipBlurMod),
+            ) {
+                if (heroRotation <= 90f) {
+                    // Front Face: Mochy Music-Style Profile Card
                     Box(
                         modifier = Modifier
-                            .size(68.dp)
-                            .clip(CircleShape)
-                            .background(COUITheme.colorScheme.secondaryContainer)
-                            .border(1.5.dp, couiGlassBorderBrush(dark), CircleShape)
-                            .clickable { onPickAvatar() },
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(if (dark) Color(0xFF0E0E13) else couiCardSurface(config))
+                            .border(1.dp, couiGlassBorderBrush(dark), RoundedCornerShape(26.dp)),
                     ) {
-                        if (avatarBitmap != null) {
-                            Image(
-                                bitmap = avatarBitmap,
-                                contentDescription = "Profile Avatar",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_launcher_art),
-                                contentDescription = "Profile Avatar",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = config.userName,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = COUITheme.colorScheme.labelPrimary,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "PROFILE ${config.profileId}",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = COUITheme.colorScheme.labelSecondary,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (dark) Color(0xFF1E1E24) else COUITheme.colorScheme.secondaryContainer)
-                            .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(999.dp))
-                            .clickable {
-                                profileNameDraft = config.userName
-                                showEditProfile = true
-                            }
-                            .padding(horizontal = 16.dp, vertical = 7.dp),
-                    ) {
-                        Text(
-                            text = if (strings.isBm) "Ubah profil" else "Edit profile",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = COUITheme.colorScheme.labelPrimary,
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Coui17Hairline(config = config)
-                    Spacer(Modifier.height(14.dp))
-
-                    val totalMin = (config.companionTimeSeconds / 60L).toInt()
-                    val hrs = totalMin / 60
-                    val mins = totalMin % 60
-                    val timeText = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .width(154.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(statCardBg)
-                                    .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
-                                    .padding(14.dp),
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "COMPANION TIME",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = COUITheme.colorScheme.labelSecondary,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = timeText,
-                                        fontSize = 19.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = COUITheme.colorScheme.labelPrimary,
-                                    )
-                                    Text(
-                                        text = "ALL TIME",
-                                        fontSize = 10.sp,
-                                        color = COUITheme.colorScheme.labelSecondary,
-                                    )
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val step = 18.dp.toPx()
+                            val dotColor = if (dark) Color(0x16FFFFFF) else Color(0x12000000)
+                            var x = step * 0.5f
+                            while (x < size.width) {
+                                var y = step * 0.5f
+                                while (y < size.height) {
+                                    drawCircle(color = dotColor, radius = 1.dp.toPx(), center = Offset(x, y))
+                                    y += step
                                 }
+                                x += step
                             }
                         }
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .width(140.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(statCardBg)
-                                    .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
-                                    .padding(14.dp),
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "INTERACTIONS",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = COUITheme.colorScheme.labelSecondary,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "${config.interactionCount}",
-                                        fontSize = 19.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = COUITheme.colorScheme.labelPrimary,
-                                    )
-                                    Text(
-                                        text = "Taps & pats",
-                                        fontSize = 10.sp,
-                                        color = COUITheme.colorScheme.labelSecondary,
-                                    )
-                                }
-                            }
-                        }
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .width(140.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(statCardBg)
-                                    .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
-                                    .padding(14.dp),
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "CHIBI ROSTER",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = COUITheme.colorScheme.labelSecondary,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "$enabledCount / ${models.size}",
-                                        fontSize = 19.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = COUITheme.colorScheme.labelPrimary,
-                                    )
-                                    Text(
-                                        text = "Active models",
-                                        fontSize = 10.sp,
-                                        color = COUITheme.colorScheme.labelSecondary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                insideMargin = PaddingValues(0.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                        .clickable { onPickBanner() },
-                ) {
-                    if (bannerBitmap != null) {
-                        Image(
-                            bitmap = bannerBitmap,
-                            contentDescription = "Custom About Banner",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.linearGradient(
-                                        colors = listOf(
-                                            COUITheme.colorScheme.primary.copy(alpha = 0.85f),
-                                            COUITheme.colorScheme.secondaryContainer,
-                                            COUITheme.colorScheme.primary.copy(alpha = 0.45f),
-                                        ),
-                                    ),
-                                ),
+                                .align(Alignment.TopEnd)
+                                .padding(14.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (dark) Color(0x33FFFFFF) else Color(0x18000000))
+                                .clickable { heroFlipped = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "↻ Banner",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = COUITheme.colorScheme.labelPrimary,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(160.dp)
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 30.dp, y = (-30).dp)
+                                    .size(68.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.16f)),
+                                    .background(COUITheme.colorScheme.secondaryContainer)
+                                    .border(1.5.dp, couiGlassBorderBrush(dark), CircleShape)
+                                    .clickable { onPickAvatar() },
+                            ) {
+                                if (avatarBitmap != null) {
+                                    Image(
+                                        bitmap = avatarBitmap,
+                                        contentDescription = "Profile Avatar",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_launcher_art),
+                                        contentDescription = "Profile Avatar",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = config.userName,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = COUITheme.colorScheme.labelPrimary,
                             )
-                            Box(
-                                modifier = Modifier
-                                    .size(110.dp)
-                                    .align(Alignment.CenterStart)
-                                    .offset(x = (-24).dp, y = 10.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.12f)),
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "PROFILE ${config.profileId}",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = COUITheme.colorScheme.labelSecondary,
                             )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.64f),
-                                    ),
-                                ),
-                            ),
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (bannerBitmap != null) {
+                            Spacer(Modifier.height(12.dp))
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.Black.copy(alpha = 0.5f))
-                                    .clickable { onResetBanner() }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .background(if (dark) Color(0xFF1E1E24) else COUITheme.colorScheme.secondaryContainer)
+                                    .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        profileNameDraft = config.userName
+                                        profileIdDraft = config.profileId.removePrefix("USR#")
+                                        showEditProfile = true
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 7.dp),
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = COUIIcons.Refresh,
-                                        contentDescription = "Reset Banner",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (strings.isBm) "Ubah profil" else "Edit profile",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = COUITheme.colorScheme.labelPrimary,
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Coui17Hairline(config = config)
+                            Spacer(Modifier.height(14.dp))
+
+                            val totalMin = (config.companionTimeSeconds / 60L).toInt()
+                            val hrs = totalMin / 60
+                            val mins = totalMin % 60
+                            val timeText = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
+
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(154.dp)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(statCardBg)
+                                            .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
+                                            .padding(14.dp),
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "COMPANION TIME",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = COUITheme.colorScheme.labelSecondary,
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = timeText,
+                                                fontSize = 19.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = COUITheme.colorScheme.labelPrimary,
+                                            )
+                                            Text(
+                                                text = "ALL TIME",
+                                                fontSize = 10.sp,
+                                                color = COUITheme.colorScheme.labelSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(140.dp)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(statCardBg)
+                                            .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
+                                            .padding(14.dp),
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "INTERACTIONS",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = COUITheme.colorScheme.labelSecondary,
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "${config.interactionCount}",
+                                                fontSize = 19.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = COUITheme.colorScheme.labelPrimary,
+                                            )
+                                            Text(
+                                                text = "Taps & pats",
+                                                fontSize = 10.sp,
+                                                color = COUITheme.colorScheme.labelSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(140.dp)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(statCardBg)
+                                            .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
+                                            .padding(14.dp),
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "CHIBI ROSTER",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = COUITheme.colorScheme.labelSecondary,
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "$enabledCount / ${models.size}",
+                                                fontSize = 19.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = COUITheme.colorScheme.labelPrimary,
+                                            )
+                                            Text(
+                                                text = "Active models",
+                                                fontSize = 10.sp,
+                                                color = COUITheme.colorScheme.labelSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Back Face: About Banner Card (pre-rotated 180° so text isn't mirrored)
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { rotationY = 180f },
+                        cornerRadius = 26.dp,
+                        insideMargin = PaddingValues(0.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(290.dp)
+                                .clickable { heroFlipped = false },
+                        ) {
+                            if (bannerBitmap != null) {
+                                Image(
+                                    bitmap = bannerBitmap,
+                                    contentDescription = "Custom About Banner",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(
+                                                    COUITheme.colorScheme.primary.copy(alpha = 0.85f),
+                                                    COUITheme.colorScheme.secondaryContainer,
+                                                    COUITheme.colorScheme.primary.copy(alpha = 0.45f),
+                                                ),
+                                            ),
+                                        ),
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.68f),
+                                            ),
+                                        ),
+                                    ),
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (bannerBitmap != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.Black.copy(alpha = 0.5f))
+                                            .clickable { onResetBanner() }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(text = "Reset", fontSize = 11.5.sp, color = Color.White)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.Black.copy(alpha = 0.5f))
+                                        .clickable { onPickBanner() }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
                                     Text(
-                                        text = "Reset",
+                                        text = if (bannerBitmap != null) "Change Photo" else "Customize Banner",
                                         fontSize = 11.5.sp,
                                         color = Color.White,
                                     )
                                 }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .clickable { heroFlipped = false }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(text = "↻ Profile", fontSize = 11.5.sp, color = Color.White)
+                                }
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color.Black.copy(alpha = 0.5f))
-                                .clickable { onPickBanner() }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = COUIIcons.Photos,
-                                    contentDescription = "Change Banner Photo",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(Modifier.width(5.dp))
+
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(18.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.22f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = "v${RepoHelper.APP_VERSION_NAME}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = if (bannerBitmap != null) "Change Photo" else "Customize Banner",
-                                    fontSize = 11.5.sp,
+                                    text = "BA Companion",
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                 )
+                                Text(
+                                    text = "Non-Root 3D Stage & Overlay",
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                )
                             }
                         }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(18.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White.copy(alpha = 0.22f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = "v${RepoHelper.APP_VERSION_NAME}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "BA Companion",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                        Text(
-                            text = "Non-Root 3D Stage & Overlay",
-                            fontSize = 12.5.sp,
-                            color = Color.White.copy(alpha = 0.88f),
-                        )
                     }
                 }
             }

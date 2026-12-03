@@ -1,5 +1,8 @@
 package com.rizqing.blueoschibi.ui
 
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -66,6 +69,9 @@ import io.github.suqi8.coui.kmp.preference.PreferenceCategory
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SoftwareUpdateScreen(
@@ -73,8 +79,25 @@ fun SoftwareUpdateScreen(
     onClose: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
+    BackHandler(enabled = true) { onClose() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lastUpdatedText = remember {
+        try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.getDefault()).format(Date(info.lastUpdateTime))
+        } catch (_: Exception) {
+            "Unknown"
+        }
+    }
 
     var checking by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -347,9 +370,23 @@ fun SoftwareUpdateScreen(
                     summary = "GitHub Releases • rizqingmy/blueos-chibi-coui",
                     onClick = { onOpenUrl("https://github.com/rizqingmy/blueos-chibi-coui/releases") },
                 )
+                Coui17Hairline(config = config)
+                ArrowPreference(
+                    title = "Last Updated",
+                    summary = lastUpdatedText,
+                    onClick = {},
+                )
             }
 
-            if (rel != null) {
+            if (updateAvailable && rel != null) {
+                val cleanNotes = remember(rel.notes) {
+                    rel.notes
+                        .replace(Regex("(?m)^#{1,6}\\s*"), "")
+                        .replace("**", "")
+                        .replace("__", "")
+                        .trim()
+                        .ifBlank { "Bug fixes and stability improvements." }
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 22.dp,
@@ -385,7 +422,7 @@ fun SoftwareUpdateScreen(
                     AnimatedVisibility(visible = changelogExpanded) {
                         Column(modifier = Modifier.padding(top = 10.dp)) {
                             Text(
-                                text = rel.notes.ifBlank { "Bug fixes and stability improvements." },
+                                text = cleanNotes,
                                 fontSize = 13.sp,
                                 color = COUITheme.colorScheme.labelSecondary,
                             )

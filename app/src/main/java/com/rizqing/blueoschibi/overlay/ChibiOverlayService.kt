@@ -476,10 +476,10 @@ class ChibiOverlayService : Service() {
                 ),
             )
         }
-        stageWPx = (screenWPx * 0.52f).toInt().coerceAtLeast(260)
-        stageHPx = (screenHPx * 0.42f).toInt().coerceAtLeast(260)
-        stageXPx = ((screenWPx - stageWPx) / 2).coerceAtLeast(0)
-        stageYPx = ((screenHPx - stageHPx) / 2).coerceAtLeast(0)
+        stageWPx = screenWPx.coerceAtLeast(320)
+        stageHPx = (screenHPx * 0.62f).toInt().coerceAtLeast(320)
+        stageXPx = 0
+        stageYPx = (screenHPx - stageHPx).coerceAtLeast(0)
 
         stageLp = WindowManager.LayoutParams(
             stageWPx,
@@ -787,40 +787,21 @@ class ChibiOverlayService : Service() {
             if (py < minY) minY = py
             if (py > maxY) maxY = py
         }
-        val padSide = cfg.sizeDp * 0.75f + 56f
+        // Stable 62% screen-height SurfaceView window: only shifts if a chibi goes above the top edge
         val padTop = cfg.sizeDp + 64f
-        val padBottom = 48f
-        val reqLeftPx = ((minX - padSide) * density).toInt().coerceIn(0, max(0, screenWPx - 200))
-        val reqTopPx = ((minY - padTop) * density).toInt().coerceIn(0, max(0, screenHPx - 200))
-        val reqRightPx = ((maxX + padSide) * density).toInt().coerceIn(reqLeftPx + 200, screenWPx)
-        val reqBottomPx = ((maxY + padBottom) * density).toInt().coerceIn(reqTopPx + 200, screenHPx)
-
-        // Full union of all active chibis' bounding boxes so no chibi is ever sliced when apart
-        val newW = (reqRightPx - reqLeftPx).coerceIn(200, screenWPx)
-        val newH = (reqBottomPx - reqTopPx).coerceIn(200, screenHPx)
-        val newX = reqLeftPx.coerceIn(0, max(0, screenWPx - newW))
-        val newY = reqTopPx.coerceIn(0, max(0, screenHPx - newH))
-
-        // Only relayout if a chibi gets close to the current box edge or size differs noticeably
-        val curRight = stageXPx + stageWPx
+        val reqTopPx = ((minY - padTop) * density).toInt().coerceIn(0, max(0, screenHPx - stageHPx))
         val curBottom = stageYPx + stageHPx
-        val needsMove = reqLeftPx < stageXPx + 8 || reqRightPx > curRight - 8 ||
-            reqTopPx < stageYPx + 8 || reqBottomPx > curBottom - 8 ||
-            abs(newW - stageWPx) > (48 * density) || abs(newH - stageHPx) > (48 * density)
-
-        if (needsMove && (newX != stageXPx || newY != stageYPx || newW != stageWPx || newH != stageHPx)) {
-            stageXPx = newX
-            stageYPx = newY
-            stageWPx = newW
-            stageHPx = newH
-            stageLp.x = newX
-            stageLp.y = newY
-            stageLp.width = newW
-            stageLp.height = newH
-            fxOverlay.setOriginOffsetDp(newX / density, newY / density)
-            try {
-                if (stageRoot.isAttachedToWindow) wm.updateViewLayout(stageRoot, stageLp)
-            } catch (_: Exception) {
+        val reqBottomPx = ((maxY + 48f) * density).toInt().coerceIn(200, screenHPx)
+        if (reqTopPx < stageYPx || reqBottomPx > curBottom) {
+            val newY = reqTopPx.coerceIn(0, max(0, screenHPx - stageHPx))
+            if (newY != stageYPx) {
+                stageYPx = newY
+                stageLp.y = newY
+                fxOverlay.setOriginOffsetDp(stageXPx / density, newY / density)
+                try {
+                    if (stageRoot.isAttachedToWindow) wm.updateViewLayout(stageRoot, stageLp)
+                } catch (_: Exception) {
+                }
             }
         }
     }
