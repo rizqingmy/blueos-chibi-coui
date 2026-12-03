@@ -262,6 +262,8 @@ object RepoHelper {
 
     fun notifyUpdateIfNew(ctx: Context, release: OtaReleaseInfo) {
         if (!release.isUpdateAvailable) return
+        val cfg = ChibiPrefs.load(ctx)
+        if (cfg.dismissedOtaTag == release.tagName) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -276,21 +278,28 @@ object RepoHelper {
         val channelId = "blueos_chibi_updates"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             mgr.createNotificationChannel(
-                NotificationChannel(channelId, "Software Updates", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(channelId, "App Updates", NotificationManager.IMPORTANCE_HIGH),
             )
         }
         val pi = PendingIntent.getActivity(
             ctx,
             1091,
-            Intent(ctx, MainActivity::class.java).apply { putExtra("open_ota", true) },
+            Intent(ctx, MainActivity::class.java).apply {
+                putExtra("open_ota", true)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val preview = release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.take(90)
+            ?: "Tap to download and install the new update."
         val notif = NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(R.drawable.ic_chibi_notif)
-            .setContentTitle("BA Companion ${release.tagName} Available")
-            .setContentText("Tap to download and install the new update.")
+            .setContentTitle(ctx.getString(R.string.ota_update_title, release.tagName))
+            .setContentText(preview)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .addAction(0, ctx.getString(R.string.ota_update_action), pi)
             .build()
         mgr.notify(1091, notif)
     }

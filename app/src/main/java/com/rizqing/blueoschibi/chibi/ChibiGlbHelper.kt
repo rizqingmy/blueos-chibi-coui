@@ -210,8 +210,15 @@ object ChibiGlbHelper {
         }
 
         val idle = find(*IDLE_RX.toTypedArray()).coerceAtLeast(if (names.isEmpty()) -1 else 0)
-        val walk = find(Regex("(\\d+_)?Cafe_Walk", RX_I), Regex("Walk(ing)?", RX_I), Regex(".*walk.*", RX_I), Regex("Move_Ing(01)?", RX_I))
-            .let { if (it < 0) idle else it }
+        val walk = find(
+            Regex("(\\d+_)?Cafe_Walk(_Ing)?", RX_I),
+            Regex("(\\d+_)?Normal_Walk(_Ing)?", RX_I),
+            Regex("Move_Ing(01)?", RX_I),
+            Regex("Walk(ing)?", RX_I),
+            Regex(".*walk(?!.*(start|end|stop)).*", RX_I),
+            Regex(".*move(?!.*(start|end|stop)).*", RX_I),
+            Regex(".*walk.*", RX_I),
+        ).let { if (it < 0) idle else it }
         val react = find(
             Regex("(\\d+_)?Cafe_Reaction", RX_I),
             Regex("Victory_End(_Random)?", RX_I),

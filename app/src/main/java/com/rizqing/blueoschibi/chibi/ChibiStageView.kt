@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
@@ -32,6 +33,7 @@ import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import com.rizqing.blueoschibi.data.ChibiPrefs
+import com.rizqing.blueoschibi.data.ChibiStrings
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -72,7 +74,9 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     private val chibis = ArrayList<Chibi>()
     private var loadedSig = ""
     private var running = false
+    private var stageVisible = true
     private var destroyed = false
+    private val powerMgr = context.getSystemService(PowerManager::class.java)
     private var lastFrameNanos = 0L
     private var lastDrawNanos = 0L
     private var nextAutoTalk = 0L
@@ -110,11 +114,14 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 return
             }
             Choreographer.getInstance().postFrameCallback(this)
-            val capFps = when (cfg.renderQuality) {
-                0 -> if (press?.taken == true || chibis.any { it.busy() }) 30 else min(cfg.idleFps, 24)
-                1 -> if (press?.taken == true || chibis.any { it.busy() }) 60 else cfg.idleFps.coerceIn(24, 60)
-                else -> 60
-            }.coerceAtLeast(15)
+            val lowPower = cfg.lowPowerMode || (powerMgr?.isPowerSaveMode == true)
+            val busy = press?.taken == true || chibis.any { it.busy() }
+            val capFps = when {
+                lowPower -> if (busy) 24 else 12
+                cfg.renderQuality == 0 -> if (busy) 30 else min(cfg.idleFps, 18)
+                cfg.renderQuality == 1 -> if (busy) 60 else min(cfg.idleFps, 20)
+                else -> if (busy) 60 else min(cfg.idleFps, 24)
+            }.coerceAtLeast(10)
             val minIntervalNanos = (1_000_000_000L / capFps) - 1_500_000L
             if (lastDrawNanos != 0L && nanos - lastDrawNanos < minIntervalNanos) return
             val dt = if (lastFrameNanos == 0L) {
@@ -138,20 +145,37 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             fx.step(now)
 
             if (cfg.speech && now > nextAutoTalk && chibis.isNotEmpty()) {
-                nextAutoTalk = now + 8500L + (Math.random() * 8000L).toLong()
+                nextAutoTalk = now + 9000L + (Math.random() * 8000L).toLong()
                 val speaker = chibis.filter { !it.busy() }.randomOrNull()
                 if (speaker != null) {
-                    fx.speak(CUTE_LINES.random()) { speaker.speechAnchor() }
+                    val line = if (Math.random() < 0.5) {
+                        ChibiStrings.appreciationLine(cfg)
+                    } else {
+                        ChibiStrings.timeGreetingLine(cfg)
+                    }
+                    fx.speak(line) { speaker.speechAnchor() }
                 }
             }
         }
     }
 
     init {
+        fx.topSafeMarginDp = 76f
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(fx, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         ChibiPrefs.registerListener(context, prefListener)
         reload()
+    }
+
+    fun setStageVisible(visible: Boolean) {
+        if (stageVisible == visible) return
+        stageVisible = visible
+        if (!visible) {
+            running = false
+            Choreographer.getInstance().removeFrameCallback(frame)
+        } else {
+            wake()
+        }
     }
 
     fun setOnStatsListener(listener: (count: Int, summary: String) -> Unit) {
@@ -181,29 +205,56 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             if (cfg.speech) fx.speak(line) { c.speechAnchor() }
         }
         audio.playRandomVoice(cfg.soundMode)
+        ChibiPrefs.incrementInteractions(context)
         wake()
     }
 
     fun triggerHopAll() {
         chibis.forEach { it.forceHop() }
+        ChibiPrefs.incrementInteractions(context)
         wake()
     }
 
     fun triggerPatAll() {
         chibis.forEach {
             it.gifted(ChibiFxView.EMOTE_HEART)
-            if (cfg.speech) fx.speak(CUTE_LINES.random()) { it.speechAnchor() }
+            if (cfg.speech) fx.speak(ChibiStrings.appreciationLine(cfg), force = true) { it.speechAnchor() }
         }
         audio.playPick(cfg.soundMode)
+        ChibiPrefs.incrementInteractions(context)
         wake()
     }
 
     fun triggerDanceAll() {
         chibis.forEach {
             it.dance()
-            if (cfg.speech) fx.speak(DANCE_LINES.random()) { it.speechAnchor() }
+            if (cfg.speech) fx.speak(ChibiStrings.danceLine(cfg), force = true) { it.speechAnchor() }
         }
         audio.playRandomVoice(cfg.soundMode)
+        ChibiPrefs.incrementInteractions(context)
+        wake()
+    }
+
+    fun triggerReaction(kind: String) {
+        if (chibis.isEmpty()) return
+        val emo = when (kind) {
+            "music_on" -> ChibiFxView.EMOTE_NOTE
+            "silent_on", "battery_low", "net_lost" -> ChibiFxView.EMOTE_SWEAT
+            "airplane_on", "torch_on" -> ChibiFxView.EMOTE_WOW
+            else -> ChibiFxView.EMOTE_HEART
+        }
+        chibis.forEachIndexed { idx, c ->
+            when (kind) {
+                "music_on" -> c.dance()
+                "airplane_on", "charge_on", "battery_full" -> c.forceHop()
+                else -> c.gifted(emo)
+            }
+            if (idx == 0 && cfg.speech) {
+                fx.speak(ChibiStrings.reactionLine(kind, cfg), force = true) { c.speechAnchor() }
+            }
+        }
+        audio.playRandomVoice(cfg.soundMode)
+        ChibiPrefs.incrementInteractions(context)
         wake()
     }
 
@@ -340,7 +391,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     }
 
     private fun wake() {
-        if (running || destroyed || chibis.isEmpty()) return
+        if (running || destroyed || !stageVisible || chibis.isEmpty()) return
         running = true
         lastFrameNanos = 0L
         lastDrawNanos = 0L
@@ -355,18 +406,21 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         plats.clear()
 
         val custom = customPlats
+        val minHeadClearance = cfg.sizeDp + 42f
         if (!custom.isNullOrEmpty()) {
-            plats.addAll(custom)
-            ground = custom.lastOrNull { it.ground } ?: Plat(12f, max(60f, screenW - 12f), screenH - 16f, true)
+            for (p in custom) {
+                if (p.ground || p.top >= minHeadClearance) plats += p
+            }
+            ground = custom.lastOrNull { it.ground } ?: Plat(12f, max(60f, screenW - 12f), screenH - 22f, true)
             if (ground !in plats) plats += ground
         } else {
-            val midY = screenH * 0.44f
-            val highY = screenH * 0.25f
+            val midY = max(minHeadClearance + 24f, screenH * 0.56f)
+            val highY = max(minHeadClearance, screenH * 0.38f)
             if (screenW > 220f) {
                 plats += Plat(20f, screenW * 0.48f, highY)
                 plats += Plat(screenW * 0.50f, screenW - 20f, midY)
             }
-            ground = Plat(12f, max(60f, screenW - 12f), screenH - 18f, true)
+            ground = Plat(12f, max(60f, screenW - 12f), screenH - 22f, true)
             plats += ground
         }
 
@@ -496,7 +550,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                         lastTapAt = 0L
                         lastTapChibi = null
                         target.dance()
-                        if (cfg.speech) fx.speak(DANCE_LINES.random()) { target.speechAnchor() }
+                        if (cfg.speech) fx.speak(ChibiStrings.danceLine(cfg), force = true) { target.speechAnchor() }
                         audio.playRandomVoice(cfg.soundMode)
                     } else {
                         lastTapAt = now
@@ -739,8 +793,9 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             face = 0f
             play(clipIdx, false)
             fx.emote(ChibiFxView.EMOTE_WOW) { speechAnchor() }
-            if (cfg.speech) fx.speak(TAP_LINES.random()) { speechAnchor() }
+            if (cfg.speech) fx.speak(ChibiStrings.tapLine(cfg)) { speechAnchor() }
             audio.playRandomVoice(cfg.soundMode)
+            ChibiPrefs.incrementInteractions(context)
             wake()
         }
 
@@ -786,7 +841,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             if (state == IDLE) until = SystemClock.uptimeMillis() + 2200L
             if (strokes >= 3) {
                 fx.emote(ChibiFxView.EMOTE_NOTE) { speechAnchor() }
-                if (cfg.speech) fx.speak("Hehe~ that feels nice, Sensei!") { speechAnchor() }
+                if (cfg.speech) fx.speak(ChibiStrings.appreciationLine(cfg), force = true) { speechAnchor() }
                 audio.playRandomVoice(cfg.soundMode)
             }
         }
@@ -871,9 +926,10 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             patOffNow += (patOff - patOffNow) * min(1f, dt * 10f)
             bob = max(0f, bob - dt * 3f)
 
+            val walkBob = if (state == WALK && m.walk == m.idle) abs(sin(clipT * 8f)) * 0.04f else 0f
             val roll = -patOffNow * 0.32f * patAmt
             val pitch = (0.16f + bob * 0.10f) * patAmt
-            val sq = bob * 0.05f * patAmt
+            val sq = bob * 0.05f * patAmt + walkBob
             val sitDrop = if (state == SIT) h * (cfg.sitDepthPct / 100f) else 0f
 
             m.pose(
@@ -975,8 +1031,16 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         }
 
         fun applyQuality() {
-            val high = cfg.renderQuality >= 2
+            val lowPower = cfg.lowPowerMode || (powerMgr?.isPowerSaveMode == true)
+            val high = !lowPower && cfg.renderQuality >= 2
             view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
+            view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
+                enabled = lowPower
+                if (lowPower) {
+                    minScale = 0.7f
+                    maxScale = 0.7f
+                }
+            }
             if (high || msaaEnabled) {
                 msaaEnabled = high
                 view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {

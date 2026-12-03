@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">BA Companion</string>
+    <string name="notif_title">BA Companion Aktif</string>
+    <string name="notif_stop">Hentikan</string>
+    <string name="notif_pat">Usap</string>
+    <string name="notif_lock">Kunci Sentuhan</string>
+    <string name="notif_unlock">Buka Kunci</string>
+    <string name="ota_update_title">BA Companion %1$s Tersedia</string>
+    <string name="ota_update_action">Muat Turun</string>
+    <string name="tutorial_models_title">Muat Turun Watak Baharu</string>
+    <string name="tutorial_models_body">Buka tab Chibi → ketik Browse BlueArchiveModels (GitHub) → cari dan ketik mana-mana watak untuk muat turun → aktifkan suis (sehingga 5 aktif serentak), atau import fail .glb / .zip tempatan.</string>
+    <string name="ime_service_desc">Mengesan apabila papan kekunci dibuka dalam aplikasi lain supaya chibi terapung dapat melompat di atasnya.</string>
+</resources>

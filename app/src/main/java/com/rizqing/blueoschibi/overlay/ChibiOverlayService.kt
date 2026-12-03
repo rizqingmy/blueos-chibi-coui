@@ -6,12 +6,24 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.BatteryManager
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -26,6 +38,7 @@ import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -52,6 +65,13 @@ import com.rizqing.blueoschibi.chibi.ChibiFxView
 import com.rizqing.blueoschibi.chibi.ChibiGlbHelper
 import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiPrefs
+import com.rizqing.blueoschibi.data.ChibiStrings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -76,10 +96,19 @@ class ChibiOverlayService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var audio: ChibiAudio
     private lateinit var stageRoot: FrameLayout
+    private lateinit var stageLp: WindowManager.LayoutParams
     private lateinit var surfaceView: SurfaceView
     private lateinit var fxOverlay: ChibiFxView
     private var stageAttached = false
     private var imeProbe: View? = null
+    private var imeGlobalListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var imeFullHeightPx = 0
+
+    // Bounded overlay window rect (strictly < 70% of screen area to avoid ColorOS/OxygenOS warning)
+    private var stageXPx = 0
+    private var stageYPx = 0
+    private var stageWPx = 400
+    private var stageHPx = 400
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -102,14 +131,136 @@ class ChibiOverlayService : Service() {
     private var running = false
     private var destroyed = false
     private var inAppForeground = false
+    private var screenOffPaused = false
+    private var thermalThrottled = false
+    private var thermalListener: Any? = null
+    private var a11yImeTopYDp = 0f
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var imeBridgeJob: Job? = null
     private var lastFrameNanos = 0L
     private var lastDrawNanos = 0L
     private var nextAutoTalk = 0L
+    private var lastStatTickMs = 0L
+
+    // System state listeners & flags
+    private var silentModeActive = false
+    private var musicPlayingActive = false
+    private var lastNightMask = -1
+    private var batteryFullNotified = false
+    private var netInitialized = false
+    private var torchInitialized = false
+
+    private var audioMgr: AudioManager? = null
+    private var powerMgr: PowerManager? = null
+    private var playbackCb: AudioManager.AudioPlaybackCallback? = null
+    private var connMgr: ConnectivityManager? = null
+    private var netCb: ConnectivityManager.NetworkCallback? = null
+    private var camMgr: CameraManager? = null
+    private var torchCb: CameraManager.TorchCallback? = null
+    private var sysReceiverRegistered = false
+
+    private val musicPollRun = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            val interactive = powerMgr?.isInteractive ?: true
+            if (interactive && cfg.reactionsMaster && cfg.reactMusic) {
+                val playing = audioMgr?.isMusicActive == true
+                if (playing != musicPlayingActive) {
+                    musicPlayingActive = playing
+                    if (playing) {
+                        triggerSystemReaction("music_on", ChibiFxView.EMOTE_NOTE, dance = true)
+                    }
+                }
+            }
+            main.postDelayed(this, 1500L)
+        }
+    }
+
+    private val sysReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (destroyed) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOffPaused = true
+                    running = false
+                    Choreographer.getInstance().removeFrameCallback(frame)
+                    main.removeCallbacks(musicPollRun)
+                    return
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenOffPaused = false
+                    main.removeCallbacks(musicPollRun)
+                    main.postDelayed(musicPollRun, 1500L)
+                    wake()
+                    return
+                }
+            }
+            if (!cfg.reactionsMaster) return
+            when (intent?.action) {
+                AudioManager.RINGER_MODE_CHANGED_ACTION -> if (cfg.reactSilent) {
+                    val mode = audioMgr?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+                    val nowSilent = mode != AudioManager.RINGER_MODE_NORMAL
+                    if (nowSilent != silentModeActive) {
+                        silentModeActive = nowSilent
+                        triggerSystemReaction(
+                            if (nowSilent) "silent_on" else "silent_off",
+                            if (nowSilent) ChibiFxView.EMOTE_SWEAT else ChibiFxView.EMOTE_HEART,
+                            hop = !nowSilent,
+                        )
+                    }
+                }
+                Intent.ACTION_AIRPLANE_MODE_CHANGED -> if (cfg.reactAirplane) {
+                    val on = intent.getBooleanExtra("state", false)
+                    triggerSystemReaction(
+                        if (on) "airplane_on" else "airplane_off",
+                        if (on) ChibiFxView.EMOTE_WOW else ChibiFxView.EMOTE_HEART,
+                        hop = on,
+                    )
+                }
+                Intent.ACTION_POWER_CONNECTED -> if (cfg.reactBattery) {
+                    batteryFullNotified = false
+                    triggerSystemReaction("charge_on", ChibiFxView.EMOTE_HEART, hop = true)
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> if (cfg.reactBattery) {
+                    batteryFullNotified = false
+                    triggerSystemReaction("charge_off", ChibiFxView.EMOTE_NOTE)
+                }
+                Intent.ACTION_BATTERY_LOW -> if (cfg.reactBattery) {
+                    triggerSystemReaction("battery_low", ChibiFxView.EMOTE_SWEAT)
+                }
+                Intent.ACTION_BATTERY_CHANGED -> if (cfg.reactBattery) {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                    val pct = (level * 100) / scale
+                    if (pct >= 100 && !batteryFullNotified) {
+                        batteryFullNotified = true
+                        triggerSystemReaction("battery_full", ChibiFxView.EMOTE_HEART, hop = true)
+                    } else if (pct < 98) {
+                        batteryFullNotified = false
+                    }
+                }
+                Intent.ACTION_HEADSET_PLUG -> if (cfg.reactAudioDevice) {
+                    if (intent.getIntExtra("state", 0) == 1) {
+                        triggerSystemReaction("audio_dev", ChibiFxView.EMOTE_NOTE)
+                    }
+                }
+                BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> if (cfg.reactAudioDevice) {
+                    val st = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, -1)
+                    if (st == BluetoothAdapter.STATE_CONNECTED) {
+                        triggerSystemReaction("audio_dev", ChibiFxView.EMOTE_NOTE)
+                    }
+                }
+            }
+        }
+    }
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         main.post {
             if (!destroyed) {
                 cfg = ChibiPrefs.load(this)
+                if (stageAttached) {
+                    stageRoot.alpha = (cfg.characterOpacityPct / 100f).coerceIn(0.2f, 1f)
+                }
                 rebuildShelves()
                 gl?.applyQuality()
                 for (i in 0 until pets.size) {
@@ -136,8 +287,22 @@ class ChibiOverlayService : Service() {
         screenWPx = resources.displayMetrics.widthPixels
         screenHPx = resources.displayMetrics.heightPixels
         inAppForeground = BlueOSChibiApp.isAppInForeground
+        lastNightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         audio = ChibiAudio(this)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        powerMgr = getSystemService(POWER_SERVICE) as? PowerManager
+        screenOffPaused = powerMgr?.isInteractive == false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val tl = PowerManager.OnThermalStatusChangedListener { status ->
+                    thermalThrottled = status >= PowerManager.THERMAL_STATUS_MODERATE
+                }
+                thermalListener = tl
+                powerMgr?.addThermalStatusListener(tl)
+                thermalThrottled = (powerMgr?.currentThermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE
+            } catch (_: Exception) {
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -146,16 +311,49 @@ class ChibiOverlayService : Service() {
         }
         attachStageOverlay()
         attachImeProbe()
+        registerSystemReactions()
+        imeBridgeJob = serviceScope.launch {
+            ImeStateBridge.keyboardTopYDp.collect { topYDp ->
+                a11yImeTopYDp = topYDp
+                val screenHDp = screenHPx / density
+                val kbDp = if (topYDp > 0f && topYDp < screenHDp - 80f) (screenHDp - topYDp) else 0f
+                updateImeHeight(kbDp)
+            }
+        }
         rebuildShelves()
         ChibiPrefs.registerListener(this, prefListener)
         applyForegroundVisibility()
         reloadModels()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val mask = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (mask != lastNightMask) {
+            lastNightMask = mask
+            if (cfg.reactionsMaster && cfg.reactTheme) {
+                val dark = mask == Configuration.UI_MODE_NIGHT_YES
+                triggerSystemReaction(
+                    if (dark) "theme_dark" else "theme_light",
+                    if (dark) ChibiFxView.EMOTE_NOTE else ChibiFxView.EMOTE_HEART,
+                )
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 ChibiPrefs.update(this) { it.copy(overlayEnabled = false) }
+                clearPets()
+                detachStageOverlay()
+                detachImeProbe()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -178,6 +376,24 @@ class ChibiOverlayService : Service() {
                 inAppForeground = false
                 applyForegroundVisibility()
             }
+            ACTION_IME_UPDATE -> {
+                val topDp = intent.getFloatExtra("kb_top_dp", 0f)
+                a11yImeTopYDp = topDp
+                val screenHDp = screenHPx / density
+                val kbDp = if (topDp > 0f && topDp < screenHDp - 80f) (screenHDp - topDp) else 0f
+                updateImeHeight(kbDp)
+            }
+            ACTION_SOCIAL_APP -> {
+                val appName = intent.getStringExtra("app_name") ?: return START_STICKY
+                if (cfg.reactionsMaster && cfg.reactSocialMedia && !inAppForeground && !silentModeActive && stageAttached && pets.isNotEmpty()) {
+                    val p = pets[0]
+                    fxOverlay.emote(ChibiFxView.EMOTE_WOW) { p.publicAnchor() }
+                    if (cfg.speech) {
+                        fxOverlay.speak(ChibiStrings.socialMediaLine(appName, cfg), force = true) { p.publicAnchor() }
+                    }
+                    wake()
+                }
+            }
         }
         return START_STICKY
     }
@@ -185,8 +401,20 @@ class ChibiOverlayService : Service() {
     override fun onDestroy() {
         destroyed = true
         running = false
+        imeBridgeJob?.cancel()
+        serviceScope.cancel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (thermalListener as? PowerManager.OnThermalStatusChangedListener)?.let { tl ->
+                try {
+                    powerMgr?.removeThermalStatusListener(tl)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        thermalListener = null
         main.removeCallbacksAndMessages(null)
         Choreographer.getInstance().removeFrameCallback(frame)
+        unregisterSystemReactions()
         try {
             ChibiPrefs.unregisterListener(this, prefListener)
         } catch (_: Exception) {
@@ -248,23 +476,32 @@ class ChibiOverlayService : Service() {
                 ),
             )
         }
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+        stageWPx = (screenWPx * 0.52f).toInt().coerceAtLeast(260)
+        stageHPx = (screenHPx * 0.42f).toInt().coerceAtLeast(260)
+        stageXPx = ((screenWPx - stageWPx) / 2).coerceAtLeast(0)
+        stageYPx = ((screenHPx - stageHPx) / 2).coerceAtLeast(0)
+
+        stageLp = WindowManager.LayoutParams(
+            stageWPx,
+            stageHPx,
+            stageXPx,
+            stageYPx,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            alpha = 1.0f
         }
         try {
-            wm.addView(stageRoot, lp)
+            wm.addView(stageRoot, stageLp)
             stageAttached = true
+            stageRoot.alpha = (cfg.characterOpacityPct / 100f).coerceIn(0.2f, 1f)
+            fxOverlay.setOriginOffsetDp(stageXPx / density, stageYPx / density)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed attaching single-surface stage overlay", e)
+            Log.w(TAG, "Failed attaching bounded stage overlay", e)
         }
     }
 
@@ -280,47 +517,51 @@ class ChibiOverlayService : Service() {
 
     private fun attachImeProbe() {
         val probe = View(this)
+        imeFullHeightPx = 0
+        @Suppress("DEPRECATION")
         val lp = WindowManager.LayoutParams(
             1,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                fitInsetsTypes = WindowInsets.Type.ime() or WindowInsets.Type.systemBars()
-                isFitInsetsIgnoringVisibility = false
+            gravity = Gravity.END or Gravity.TOP
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            alpha = 1.0f
+        }
+        val checkProbeHeight = {
+            val h = probe.height
+            if (h > imeFullHeightPx) {
+                imeFullHeightPx = h
+            }
+            if (imeFullHeightPx > 0 && h > 0) {
+                val kbPx = max(0, imeFullHeightPx - h)
+                val kbDp = kbPx / density
+                updateImeHeight(if (kbDp > 150f) kbDp else 0f)
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             probe.setOnApplyWindowInsetsListener { _, insets ->
-                val imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
                 val status = insets.getInsets(WindowInsets.Type.statusBars())
                 val nav = insets.getInsets(WindowInsets.Type.navigationBars())
                 safeTopDp = max(24f, status.top / density)
                 safeBottomDp = max(16f, nav.bottom / density)
                 safeLeftDp = max(status.left, nav.left) / density
                 safeRightDp = max(status.right, nav.right) / density
-                updateImeHeight(imeBottom / density)
                 insets
             }
         }
-        val visibleRect = Rect()
-        probe.addOnLayoutChangeListener { v, _, _, _, bottom, _, _, _, _ ->
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                v.getWindowVisibleDisplayFrame(visibleRect)
-                val diff = max(0f, (screenHPx - min(bottom, visibleRect.bottom)) / density)
-                updateImeHeight(if (diff > 100f) diff else 0f)
-            } else {
-                val rootInsets = v.rootWindowInsets
-                if (rootInsets != null) {
-                    val imeBottom = rootInsets.getInsets(WindowInsets.Type.ime()).bottom
-                    updateImeHeight(imeBottom / density)
-                }
-            }
+        probe.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            checkProbeHeight()
         }
+        val globalListener = ViewTreeObserver.OnGlobalLayoutListener {
+            checkProbeHeight()
+        }
+        probe.viewTreeObserver.addOnGlobalLayoutListener(globalListener)
+        imeGlobalListener = globalListener
         try {
             wm.addView(probe, lp)
             imeProbe = probe
@@ -331,11 +572,18 @@ class ChibiOverlayService : Service() {
 
     private fun detachImeProbe() {
         imeProbe?.let { p ->
+            imeGlobalListener?.let { l ->
+                try {
+                    if (p.viewTreeObserver.isAlive) p.viewTreeObserver.removeOnGlobalLayoutListener(l)
+                } catch (_: Exception) {
+                }
+            }
             try {
                 wm.removeView(p)
             } catch (_: Exception) {
             }
         }
+        imeGlobalListener = null
         imeProbe = null
     }
 
@@ -362,8 +610,15 @@ class ChibiOverlayService : Service() {
         val screenHDp = screenHPx / density
         val leftEdge = safeLeftDp + 16f
         val rightEdge = max(leftEdge + 80f, screenWDp - safeRightDp - 16f)
-        val kbOffset = if (cfg.keyboardLift && imeHeightDp > 40f) imeHeightDp + 12f else 0f
-        val baseFloor = screenHDp - safeBottomDp - 24f
+        val effectiveIme = when {
+            a11yImeTopYDp > 0f -> max(0f, screenHDp - a11yImeTopYDp)
+            imeHeightDp > 40f -> imeHeightDp
+            cfg.keyboardLift && cfg.keyboardOffsetDp > 0 -> cfg.keyboardOffsetDp.toFloat()
+            else -> 0f
+        }
+        val kbOffset = if (cfg.keyboardLift && effectiveIme > 40f) effectiveIme + 12f else 0f
+        val safeMarginBottom = max(safeBottomDp + 24f, cfg.bottomSafeMarginDp.toFloat())
+        val baseFloor = screenHDp - safeMarginBottom
         val activeFloor = min(baseFloor, screenHDp - kbOffset).coerceAtLeast(minSafeTopY())
 
         shelves.clear()
@@ -446,9 +701,12 @@ class ChibiOverlayService : Service() {
         }
     }
 
+    private fun lowPowerEffective(): Boolean =
+        cfg.lowPowerMode || (powerMgr?.isPowerSaveMode == true)
+
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(nanos: Long) {
-            if (!running || destroyed || inAppForeground || pets.isEmpty()) {
+            if (!running || destroyed || inAppForeground || screenOffPaused || pets.isEmpty()) {
                 running = false
                 return
             }
@@ -461,11 +719,12 @@ class ChibiOverlayService : Service() {
                     break
                 }
             }
-            val capFps = when (cfg.renderQuality) {
-                0 -> if (anyBusy) 30 else min(cfg.idleFps, 24)
-                1 -> if (anyBusy) 60 else cfg.idleFps.coerceIn(24, 60)
-                else -> 60
-            }.coerceAtLeast(15)
+            val lowPower = lowPowerEffective()
+            val capFps = when {
+                thermalThrottled -> 10
+                lowPower -> if (anyBusy) 22 else 10
+                else -> if (anyBusy) 30 else min(cfg.idleFps, 15)
+            }.coerceAtLeast(10)
             val minIntervalNanos = (1_000_000_000L / capFps) - 1_500_000L
             if (lastDrawNanos != 0L && nanos - lastDrawNanos < minIntervalNanos) return
 
@@ -477,15 +736,24 @@ class ChibiOverlayService : Service() {
             lastFrameNanos = nanos
             lastDrawNanos = nanos
             val now = SystemClock.uptimeMillis()
+            if (lastStatTickMs == 0L) {
+                lastStatTickMs = now
+            } else if (now - lastStatTickMs >= 30_000L) {
+                val deltaSec = (now - lastStatTickMs) / 1000L
+                lastStatTickMs = now
+                ChibiPrefs.addCompanionSeconds(this@ChibiOverlayService, deltaSec)
+            }
 
             for (i in 0 until pets.size) {
                 pets[i].step(dt, now)
             }
+            syncStageBounds()
             gl?.draw(nanos)
             if (stageAttached) fxOverlay.step(now)
 
-            if (cfg.speech && now > nextAutoTalk && pets.isNotEmpty()) {
-                nextAutoTalk = now + 11_000L + (Math.random() * 9_000L).toLong()
+            if (cfg.speech && !silentModeActive && now > nextAutoTalk && pets.isNotEmpty()) {
+                val intervalBase = if (lowPower) 360_000L else 180_000L
+                nextAutoTalk = now + intervalBase + (Math.random() * 180_000L).toLong()
                 var idleCount = 0
                 for (i in 0 until pets.size) {
                     if (!pets[i].isBusy()) idleCount++
@@ -506,8 +774,59 @@ class ChibiOverlayService : Service() {
         }
     }
 
+    private fun syncStageBounds() {
+        if (!stageAttached || pets.isEmpty()) return
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (i in 0 until pets.size) {
+            val (px, py) = pets[i].currentPosDp()
+            if (px < minX) minX = px
+            if (px > maxX) maxX = px
+            if (py < minY) minY = py
+            if (py > maxY) maxY = py
+        }
+        val padSide = cfg.sizeDp * 0.75f + 56f
+        val padTop = cfg.sizeDp + 64f
+        val padBottom = 48f
+        val reqLeftPx = ((minX - padSide) * density).toInt().coerceIn(0, max(0, screenWPx - 200))
+        val reqTopPx = ((minY - padTop) * density).toInt().coerceIn(0, max(0, screenHPx - 200))
+        val reqRightPx = ((maxX + padSide) * density).toInt().coerceIn(reqLeftPx + 200, screenWPx)
+        val reqBottomPx = ((maxY + padBottom) * density).toInt().coerceIn(reqTopPx + 200, screenHPx)
+
+        // Full union of all active chibis' bounding boxes so no chibi is ever sliced when apart
+        val newW = (reqRightPx - reqLeftPx).coerceIn(200, screenWPx)
+        val newH = (reqBottomPx - reqTopPx).coerceIn(200, screenHPx)
+        val newX = reqLeftPx.coerceIn(0, max(0, screenWPx - newW))
+        val newY = reqTopPx.coerceIn(0, max(0, screenHPx - newH))
+
+        // Only relayout if a chibi gets close to the current box edge or size differs noticeably
+        val curRight = stageXPx + stageWPx
+        val curBottom = stageYPx + stageHPx
+        val needsMove = reqLeftPx < stageXPx + 8 || reqRightPx > curRight - 8 ||
+            reqTopPx < stageYPx + 8 || reqBottomPx > curBottom - 8 ||
+            abs(newW - stageWPx) > (48 * density) || abs(newH - stageHPx) > (48 * density)
+
+        if (needsMove && (newX != stageXPx || newY != stageYPx || newW != stageWPx || newH != stageHPx)) {
+            stageXPx = newX
+            stageYPx = newY
+            stageWPx = newW
+            stageHPx = newH
+            stageLp.x = newX
+            stageLp.y = newY
+            stageLp.width = newW
+            stageLp.height = newH
+            fxOverlay.setOriginOffsetDp(newX / density, newY / density)
+            try {
+                if (stageRoot.isAttachedToWindow) wm.updateViewLayout(stageRoot, stageLp)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun wake() {
-        if (running || destroyed || inAppForeground || pets.isEmpty()) return
+        if (running || destroyed || inAppForeground || screenOffPaused || pets.isEmpty()) return
         running = true
         lastFrameNanos = 0L
         lastDrawNanos = 0L
@@ -546,25 +865,177 @@ class ChibiOverlayService : Service() {
             this, 1, Intent(this, ChibiOverlayService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val lockLabel = if (cfg.touchLocked) "Unlock" else "Lock Touch"
+        val lockLabel = if (cfg.touchLocked) getString(R.string.notif_unlock) else getString(R.string.notif_lock)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_chibi_notif)
-            .setContentTitle("BA Companion Active")
+            .setContentTitle(getString(R.string.notif_title))
             .setContentText(
                 if (cfg.touchLocked) {
-                    "Touch-through locked • Tap Unlock to interact"
+                    "Touch-through locked • Tap $lockLabel to interact"
                 } else {
-                    "Grid ${cfg.gridCols}×${cfg.gridRows} • Tap Lock Touch if misclicking"
+                    "Grid ${cfg.gridCols}×${cfg.gridRows} • Tap ${getString(R.string.notif_stop)} anytime"
                 },
             )
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
             .setContentIntent(openPi)
-            .addAction(0, "Pat", patPi)
+            .addAction(0, getString(R.string.notif_pat), patPi)
             .addAction(0, lockLabel, lockPi)
-            .addAction(0, "Hide", stopPi)
+            .addAction(0, getString(R.string.notif_stop), stopPi)
             .setOngoing(true)
             .build()
+    }
+
+    private fun triggerSystemReaction(kind: String, emote: Int, hop: Boolean = false, dance: Boolean = false) {
+        if (destroyed || inAppForeground || pets.isEmpty()) return
+        main.post {
+            if (destroyed || inAppForeground || pets.isEmpty()) return@post
+            for (i in 0 until pets.size) {
+                val p = pets[i]
+                when {
+                    dance -> p.danceQuiet()
+                    hop -> p.hopInPlace()
+                }
+                if (stageAttached) {
+                    fxOverlay.emote(emote) { p.publicAnchor() }
+                    if (i == 0 && cfg.speech) {
+                        fxOverlay.speak(ChibiStrings.reactionLine(kind, cfg), force = true) { p.publicAnchor() }
+                    }
+                }
+            }
+            wake()
+        }
+    }
+
+    private fun registerSystemReactions() {
+        try {
+            powerMgr = getSystemService(POWER_SERVICE) as? PowerManager
+            val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+            audioMgr = am
+            if (am != null) {
+                silentModeActive = am.ringerMode != AudioManager.RINGER_MODE_NORMAL
+                musicPlayingActive = am.isMusicActive
+                val cb = object : AudioManager.AudioPlaybackCallback() {
+                    override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                        if (destroyed || !cfg.reactionsMaster || !cfg.reactMusic) return
+                        val playing = am.isMusicActive || !configs.isNullOrEmpty()
+                        if (playing != musicPlayingActive) {
+                            musicPlayingActive = playing
+                            if (playing) {
+                                triggerSystemReaction("music_on", ChibiFxView.EMOTE_NOTE, dance = true)
+                            }
+                        }
+                    }
+                }
+                playbackCb = cb
+                am.registerAudioPlaybackCallback(cb, main)
+            }
+            main.postDelayed(musicPollRun, 1500L)
+        } catch (_: Exception) {
+        }
+
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+                addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(Intent.ACTION_BATTERY_LOW)
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_HEADSET_PLUG)
+                addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+            }
+            ContextCompat.registerReceiver(this, sysReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            sysReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+            connMgr = cm
+            if (cm != null) {
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (!netInitialized) {
+                            netInitialized = true
+                            return
+                        }
+                        if (cfg.reactionsMaster && cfg.reactNetwork) {
+                            triggerSystemReaction("net_ok", ChibiFxView.EMOTE_HEART)
+                        }
+                    }
+
+                    override fun onLost(network: Network) {
+                        if (!netInitialized) {
+                            netInitialized = true
+                            return
+                        }
+                        if (cfg.reactionsMaster && cfg.reactNetwork) {
+                            triggerSystemReaction("net_lost", ChibiFxView.EMOTE_SWEAT)
+                        }
+                    }
+                }
+                netCb = cb
+                cm.registerDefaultNetworkCallback(cb)
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            val cam = getSystemService(CAMERA_SERVICE) as? CameraManager
+            camMgr = cam
+            if (cam != null) {
+                val cb = object : CameraManager.TorchCallback() {
+                    override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                        if (!torchInitialized) {
+                            torchInitialized = true
+                            return
+                        }
+                        if (enabled && cfg.reactionsMaster && cfg.reactTorch) {
+                            triggerSystemReaction("torch_on", ChibiFxView.EMOTE_WOW, hop = true)
+                        }
+                    }
+                }
+                torchCb = cb
+                cam.registerTorchCallback(cb, main)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterSystemReactions() {
+        main.removeCallbacks(musicPollRun)
+        if (sysReceiverRegistered) {
+            try {
+                unregisterReceiver(sysReceiver)
+            } catch (_: Exception) {
+            }
+            sysReceiverRegistered = false
+        }
+        playbackCb?.let { cb ->
+            try {
+                audioMgr?.unregisterAudioPlaybackCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        playbackCb = null
+        netCb?.let { cb ->
+            try {
+                connMgr?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        netCb = null
+        torchCb?.let { cb ->
+            try {
+                camMgr?.unregisterTorchCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        torchCb = null
     }
 
     // ------------------------------------------------------------------ Single Shared Filament Engine & Scene
@@ -640,13 +1111,25 @@ class ChibiOverlayService : Service() {
         }
 
         fun applyQuality() {
-            val high = cfg.renderQuality >= 2
+            val lowPower = lowPowerEffective()
             view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
-            if (high || msaaEnabled) {
-                msaaEnabled = high
+            view.isPostProcessingEnabled = false
+            view.isShadowingEnabled = false
+            view.dithering = com.google.android.filament.View.Dithering.NONE
+            view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
+                enabled = true
+                if (lowPower || thermalThrottled) {
+                    minScale = 0.55f
+                    maxScale = 0.60f
+                } else {
+                    minScale = 0.60f
+                    maxScale = 0.65f
+                }
+            }
+            if (msaaEnabled) {
+                msaaEnabled = false
                 view.multiSampleAntiAliasingOptions = view.multiSampleAntiAliasingOptions.apply {
-                    enabled = high
-                    if (high) sampleCount = 4
+                    enabled = false
                 }
             }
         }
@@ -658,10 +1141,12 @@ class ChibiOverlayService : Service() {
                 vpH = h
                 view.viewport = Viewport(0, 0, w, h)
                 ui.setDesiredSize(w, h)
-                val wDp = w / density
-                val hDp = h / density
-                camera.setProjection(Camera.Projection.ORTHO, 0.0, wDp.toDouble(), -hDp.toDouble(), 0.0, 1.0, 10000.0)
             }
+            val ox = (stageXPx / density).toDouble()
+            val oy = (stageYPx / density).toDouble()
+            val wDp = (w / density).toDouble()
+            val hDp = (h / density).toDouble()
+            camera.setProjection(Camera.Projection.ORTHO, ox, ox + wDp, -(oy + hDp), -oy, 1.0, 10000.0)
         }
 
         fun loadModel(buf: ByteBuffer, name: String): ChibiGlbHelper.Model? {
@@ -685,6 +1170,8 @@ class ChibiOverlayService : Service() {
             val s = swap ?: return
             if (surfaceView.width > 0 && surfaceView.height > 0) {
                 syncViewport(surfaceView.width, surfaceView.height)
+            } else if (vpW > 0 && vpH > 0) {
+                syncViewport(vpW, vpH)
             }
             if (vpW <= 0 || vpH <= 0) return
             if (renderer.beginFrame(s, nanos)) {
@@ -804,20 +1291,20 @@ class ChibiOverlayService : Service() {
         }
 
         private fun calcTouchW(): Int {
-            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.45f, 1.35f)
-            return (cfg.sizeDp * 0.72f * scale * density).toInt().coerceAtLeast(64)
+            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.5f, 1.15f)
+            val maxPx = (72f * density).toInt()
+            return (cfg.sizeDp * 0.55f * scale * density).toInt().coerceIn(48, maxPx)
         }
 
         private fun calcTouchH(): Int {
-            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.45f, 1.35f)
-            return (cfg.sizeDp * 0.96f * scale * density).toInt().coerceAtLeast(72)
+            val scale = (cfg.touchAreaPct / 100f).coerceIn(0.5f, 1.15f)
+            val maxPx = (72f * density).toInt()
+            return (cfg.sizeDp * 0.58f * scale * density).toInt().coerceIn(48, maxPx)
         }
 
-        private fun touchFlags(): Int {
-            var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-            if (cfg.touchLocked) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            return flags
-        }
+        private fun touchFlags(): Int =
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
 
         init {
             val nonGround = shelves.filter { !it.ground }
@@ -841,12 +1328,23 @@ class ChibiOverlayService : Service() {
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
             }
-            wm.addView(touchTarget, touchLp)
+            if (!cfg.touchLocked) {
+                wm.addView(touchTarget, touchLp)
+            }
             syncTouchPosition()
             idle(SystemClock.uptimeMillis(), 900L + (index * 500L))
         }
 
         fun setTouchVisible(visible: Boolean) {
+            if (cfg.touchLocked) {
+                if (touchTarget.isAttachedToWindow) {
+                    try {
+                        wm.removeView(touchTarget)
+                    } catch (_: Exception) {
+                    }
+                }
+                return
+            }
             touchTarget.visibility = if (visible) View.VISIBLE else View.GONE
         }
 
@@ -896,10 +1394,34 @@ class ChibiOverlayService : Service() {
             }
         }
 
+        fun currentPosDp(): Pair<Float, Float> = petX to petY
+        fun publicAnchor(): Pair<Float, Float> = anchor()
+
+        fun danceQuiet() {
+            if (held) return
+            state = ACT
+            start = SystemClock.uptimeMillis()
+            face = 0f
+            val clipIdx = model.acts.randomOrNull() ?: if (model.react >= 0) model.react else model.idle
+            play(clipIdx, false)
+        }
+
+        fun hopInPlace() {
+            if (held) return
+            hx0 = petX
+            hy0 = petY
+            targetX = petX
+            state = HOP
+            start = SystemClock.uptimeMillis()
+            hopArc = max(30f, cfg.sizeDp * 0.34f)
+            hopDur = 420f
+            play(if (model.hop >= 0) model.hop else model.idle, model.hop < 0)
+        }
+
         fun patBurst() {
             if (stageAttached) {
                 fxOverlay.emote(ChibiFxView.EMOTE_HEART) { anchor() }
-                if (cfg.speech) fxOverlay.speak("Hehe~ thank you Sensei!") { anchor() }
+                if (cfg.speech) fxOverlay.speak(ChibiStrings.appreciationLine(cfg), force = true) { anchor() }
             }
             state = REACT
             start = SystemClock.uptimeMillis()
@@ -915,16 +1437,16 @@ class ChibiOverlayService : Service() {
             play(clipIdx, false)
             if (stageAttached) {
                 fxOverlay.emote(ChibiFxView.EMOTE_HEART) { anchor() }
-                if (cfg.speech) fxOverlay.speak(DANCE_LINES.random()) { anchor() }
+                if (cfg.speech) fxOverlay.speak(ChibiStrings.danceLine(cfg), force = true) { anchor() }
             }
         }
 
         fun sayIdleLine() {
             if (!stageAttached) return
-            val line = if (Math.random() < 0.35) {
-                "Keeping your ${ChibiPrefs.deviceBrandName()} company~"
+            val line = if (Math.random() < 0.55) {
+                ChibiStrings.appreciationLine(cfg)
             } else {
-                IDLE_LINES.random()
+                ChibiStrings.timeGreetingLine(cfg)
             }
             fxOverlay.speak(line) { anchor() }
         }
@@ -940,14 +1462,29 @@ class ChibiOverlayService : Service() {
         }
 
         private fun syncTouchPosition() {
-            if (!touchTarget.isAttachedToWindow) return
+            if (cfg.touchLocked) {
+                if (touchTarget.isAttachedToWindow) {
+                    try {
+                        wm.removeView(touchTarget)
+                    } catch (_: Exception) {
+                    }
+                }
+                return
+            }
+            if (!touchTarget.isAttachedToWindow) {
+                try {
+                    wm.addView(touchTarget, touchLp)
+                } catch (_: Exception) {
+                    return
+                }
+            }
             val sitExtra = if (state == SIT) cfg.sizeDp * (cfg.sitDepthPct / 100f) else 0f
-            val footPxY = (petY + sitExtra) * density
+            val torsoPxY = (petY + sitExtra - cfg.sizeDp * 0.48f) * density
             val centerPxX = petX * density
 
             val tFlags = touchFlags()
             val tx = (centerPxX - touchW / 2f).toInt()
-            val ty = (footPxY - touchH + 6f * density).toInt()
+            val ty = (torsoPxY - touchH / 2f).toInt()
             if (tx != lastTouchX || ty != lastTouchY || touchW != lastTouchW || touchH != lastTouchH || tFlags != lastTouchFlags) {
                 touchLp.x = tx
                 touchLp.y = ty
@@ -999,6 +1536,16 @@ class ChibiOverlayService : Service() {
             val maxX = max(minX + 10f, screenWDp - safeRightDp - margin())
             val minY = minSafeTopY()
             val maxY = groundShelf.top
+
+            // Strictly clamp chibi above active keyboard even during walk/drop/hop
+            if (cfg.keyboardLift && (a11yImeTopYDp > 0f || imeHeightDp > 40f) && petY > maxY) {
+                petY = maxY
+                if (state == DROP) {
+                    vy = 0f
+                    idle(now, 1500L)
+                }
+                syncTouchPosition()
+            }
 
             when (state) {
                 HELD -> {
@@ -1123,9 +1670,10 @@ class ChibiOverlayService : Service() {
             patOffNow += (patOff - patOffNow) * min(1f, dt * 10f)
             bob = max(0f, bob - dt * 3f)
 
+            val walkBob = if (state == WALK && model.walk == model.idle) abs(sin(clipT * 8f)) * 0.04f else 0f
             val roll = -patOffNow * 0.32f * patAmt
             val pitch = (0.16f + bob * 0.10f) * patAmt
-            val sq = bob * 0.05f * patAmt
+            val sq = bob * 0.05f * patAmt + walkBob
             val sitDrop = if (state == SIT) cfg.sizeDp * (cfg.sitDepthPct / 100f) else 0f
 
             // Translate & animate directly in the single shared Filament scene (no SurfaceFlinger relayout!)
@@ -1153,6 +1701,13 @@ class ChibiOverlayService : Service() {
             val y = ev.y / density
             val tHDp = touchH / density
             val now = SystemClock.uptimeMillis()
+            if (lastStatTickMs == 0L) {
+                lastStatTickMs = now
+            } else if (now - lastStatTickMs >= 30_000L) {
+                val deltaSec = (now - lastStatTickMs) / 1000L
+                lastStatTickMs = now
+                ChibiPrefs.addCompanionSeconds(this@ChibiOverlayService, deltaSec)
+            }
             val slop = ViewConfiguration.get(this@ChibiOverlayService).scaledTouchSlop / density
 
             when (ev.actionMasked) {
@@ -1231,7 +1786,7 @@ class ChibiOverlayService : Service() {
                         if (strokes >= 3) {
                             if (stageAttached) {
                                 fxOverlay.emote(ChibiFxView.EMOTE_NOTE) { anchor() }
-                                if (cfg.speech) fxOverlay.speak("Hehe~ Sensei!") { anchor() }
+                                if (cfg.speech) fxOverlay.speak(ChibiStrings.appreciationLine(cfg), force = true) { anchor() }
                             }
                             audio.playRandomVoice(cfg.soundMode)
                         }
@@ -1256,6 +1811,7 @@ class ChibiOverlayService : Service() {
                             lastTapAt = 0L
                             dance()
                             audio.playRandomVoice(cfg.soundMode)
+                            ChibiPrefs.incrementInteractions(this@ChibiOverlayService)
                         } else {
                             lastTapAt = now
                             state = TAP
@@ -1265,9 +1821,10 @@ class ChibiOverlayService : Service() {
                             play(clipToPlay, false)
                             if (stageAttached) {
                                 fxOverlay.emote(ChibiFxView.EMOTE_HEART) { anchor() }
-                                if (cfg.speech) fxOverlay.speak(TAP_LINES.random()) { anchor() }
+                                if (cfg.speech) fxOverlay.speak(ChibiStrings.tapLine(cfg)) { anchor() }
                             }
                             audio.playRandomVoice(cfg.soundMode)
+                            ChibiPrefs.incrementInteractions(this@ChibiOverlayService)
                         }
                         wake()
                     }
@@ -1279,6 +1836,13 @@ class ChibiOverlayService : Service() {
 
         private fun stroke(rawXDp: Float) {
             val now = SystemClock.uptimeMillis()
+            if (lastStatTickMs == 0L) {
+                lastStatTickMs = now
+            } else if (now - lastStatTickMs >= 30_000L) {
+                val deltaSec = (now - lastStatTickMs) / 1000L
+                lastStatTickMs = now
+                ChibiPrefs.addCompanionSeconds(this@ChibiOverlayService, deltaSec)
+            }
             if (!patOn) {
                 patOn = true
                 strokes = 0
@@ -1320,6 +1884,8 @@ class ChibiOverlayService : Service() {
         private const val ACTION_TOGGLE_LOCK = "com.rizqing.blueoschibi.LOCK_OVERLAY"
         private const val ACTION_APP_FOREGROUND = "com.rizqing.blueoschibi.APP_FOREGROUND"
         private const val ACTION_APP_BACKGROUND = "com.rizqing.blueoschibi.APP_BACKGROUND"
+        const val ACTION_IME_UPDATE = "com.rizqing.blueoschibi.IME_UPDATE"
+        const val ACTION_SOCIAL_APP = "com.rizqing.blueoschibi.SOCIAL_APP"
 
         private const val IDLE = 0
         private const val WALK = 1

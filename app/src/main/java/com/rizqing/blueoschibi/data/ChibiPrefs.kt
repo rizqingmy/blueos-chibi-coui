@@ -30,8 +30,11 @@ data class ChibiConfig(
     val unlitCel: Boolean = true,
     val sizeDp: Int = 124,
     val sitDepthPct: Int = 28,
+    val characterOpacityPct: Int = 100,
+    val bottomSafeMarginDp: Int = 0,
     val idleFps: Int = 24,
     val renderQuality: Int = 1, // 0=Eco (Low-End), 1=Balanced (No MSAA), 2=High (4x MSAA)
+    val lowPowerMode: Boolean = false,
     val soundMode: Int = 2, // 0=off, 1=sfx only, 2=sfx+voice
     val gridEnabled: Boolean = true,
     val gridCols: Int = 4,
@@ -39,6 +42,20 @@ data class ChibiConfig(
     val touchAreaPct: Int = 85,
     val touchLocked: Boolean = false,
     val keyboardLift: Boolean = true,
+    val keyboardOffsetDp: Int = 0, // Manual fallback height (0 = auto only)
+    val userName: String = "Sensei",
+    val languageMode: Int = 0, // 0=System, 1=English, 2=Bahasa Melayu
+    val hasCompletedOnboarding: Boolean = false,
+    val reactionsMaster: Boolean = true,
+    val reactMusic: Boolean = true,
+    val reactSilent: Boolean = true,
+    val reactAirplane: Boolean = true,
+    val reactBattery: Boolean = true,
+    val reactAudioDevice: Boolean = true,
+    val reactNetwork: Boolean = true,
+    val reactTorch: Boolean = true,
+    val reactTheme: Boolean = true,
+    val reactSocialMedia: Boolean = true,
     val appearanceMode: Int = 0, // 0=System, 1=Light, 2=Dark
     val appIconIndex: Int = 0, // 0=Default, 1=Arona Sky, 2=Keqing Violet, 3=Sakura Pink
     val seasonMode: Int = 5, // 0=Off, 1=Winter, 2=Spring, 3=Summer, 4=Autumn, 5=Auto
@@ -50,8 +67,15 @@ data class ChibiConfig(
     val aboutBannerVersion: Long = 0L,
     val introIconPath: String = "",
     val introIconVersion: Long = 0L,
+    val profileAvatarPath: String = "",
+    val profileAvatarVersion: Long = 0L,
+    val profileId: String = "",
+    val companionTimeSeconds: Long = 0L,
+    val interactionCount: Long = 0L,
     val useBuiltInSample: Boolean = true,
     val hiddenModels: Set<String> = emptySet(),
+    val lastOtaCheckMs: Long = 0L,
+    val dismissedOtaTag: String = "",
 )
 
 data class GridPreset(val label: String, val cols: Int, val rows: Int, val enabled: Boolean)
@@ -233,6 +257,9 @@ object ChibiPrefs {
     fun introIconFile(ctx: Context): File =
         File(ctx.applicationContext.filesDir, "intro_icon.jpg")
 
+    fun avatarFile(ctx: Context): File =
+        File(ctx.applicationContext.filesDir, "profile_avatar.jpg")
+
     fun load(ctx: Context): ChibiConfig {
         val p = prefs(ctx)
         val hidden = p.getStringSet("hidden_models", emptySet())?.toSet() ?: emptySet()
@@ -247,6 +274,15 @@ object ChibiPrefs {
         val bannerExists = savedBanner.isNotEmpty() && File(savedBanner).isFile
         val savedIntroIcon = p.getString("intro_icon_path", "") ?: ""
         val introIconExists = savedIntroIcon.isNotEmpty() && File(savedIntroIcon).isFile
+        val savedAvatar = p.getString("profile_avatar_path", "") ?: ""
+        val avatarExists = savedAvatar.isNotEmpty() && File(savedAvatar).isFile
+        var profileId = p.getString("profile_id", "") ?: ""
+        if (profileId.isBlank()) {
+            val hex = ((System.currentTimeMillis() xor android.os.Process.myPid().toLong()) and 0xFFFFFFL)
+                .toString(16).uppercase().padStart(6, '0')
+            profileId = "USR#$hex"
+            p.edit().putString("profile_id", profileId).apply()
+        }
         return ChibiConfig(
             overlayEnabled = p.getBoolean("overlay_enabled", false),
             walk = p.getBoolean("walk", true),
@@ -257,8 +293,11 @@ object ChibiPrefs {
             unlitCel = p.getBoolean("unlit_cel", true),
             sizeDp = p.getInt("size_dp", 124).coerceIn(80, 170),
             sitDepthPct = p.getInt("sit_depth_pct", 28).coerceIn(0, 60),
+            characterOpacityPct = p.getInt("character_opacity_pct", 100).coerceIn(20, 100),
+            bottomSafeMarginDp = p.getInt("bottom_safe_margin_dp", 0).coerceIn(0, 360),
             idleFps = p.getInt("idle_fps", 24).coerceIn(12, 60),
             renderQuality = p.getInt("render_quality", 1).coerceIn(0, 2),
+            lowPowerMode = p.getBoolean("low_power_mode", false),
             soundMode = p.getInt("sound_mode", 2).coerceIn(0, 2),
             gridEnabled = p.getBoolean("grid_enabled", true),
             gridCols = p.getInt("grid_cols", 4).coerceIn(3, 6),
@@ -266,6 +305,20 @@ object ChibiPrefs {
             touchAreaPct = p.getInt("touch_area_pct", 85).coerceIn(55, 130),
             touchLocked = p.getBoolean("touch_locked", false),
             keyboardLift = p.getBoolean("keyboard_lift", true),
+            keyboardOffsetDp = p.getInt("keyboard_offset_dp", 0).coerceIn(0, 360),
+            userName = (p.getString("user_name", "Sensei") ?: "Sensei").ifBlank { "Sensei" },
+            languageMode = p.getInt("language_mode", 0).coerceIn(0, 2),
+            hasCompletedOnboarding = p.getBoolean("has_completed_onboarding", false),
+            reactionsMaster = p.getBoolean("reactions_master", true),
+            reactMusic = p.getBoolean("react_music", true),
+            reactSilent = p.getBoolean("react_silent", true),
+            reactAirplane = p.getBoolean("react_airplane", true),
+            reactBattery = p.getBoolean("react_battery", true),
+            reactAudioDevice = p.getBoolean("react_audio_device", true),
+            reactNetwork = p.getBoolean("react_network", true),
+            reactTorch = p.getBoolean("react_torch", true),
+            reactTheme = p.getBoolean("react_theme", true),
+            reactSocialMedia = p.getBoolean("react_social_media", true),
             appearanceMode = p.getInt("appearance_mode", defaultAppearance).coerceIn(0, 2),
             appIconIndex = p.getInt("app_icon_index", 0).coerceIn(0, AppIconOptions.lastIndex),
             seasonMode = p.getInt("season_mode", 5).coerceIn(0, 5),
@@ -277,8 +330,15 @@ object ChibiPrefs {
             aboutBannerVersion = p.getLong("about_banner_version", 0L),
             introIconPath = if (introIconExists) savedIntroIcon else "",
             introIconVersion = p.getLong("intro_icon_version", 0L),
+            profileAvatarPath = if (avatarExists) savedAvatar else "",
+            profileAvatarVersion = p.getLong("profile_avatar_version", 0L),
+            profileId = profileId,
+            companionTimeSeconds = p.getLong("companion_time_seconds", 0L).coerceAtLeast(0L),
+            interactionCount = p.getLong("interaction_count", 0L).coerceAtLeast(0L),
             useBuiltInSample = p.getBoolean("use_builtin_sample", true),
             hiddenModels = hidden,
+            lastOtaCheckMs = p.getLong("last_ota_check_ms", 0L),
+            dismissedOtaTag = p.getString("dismissed_ota_tag", "") ?: "",
         )
     }
 
@@ -294,8 +354,11 @@ object ChibiPrefs {
             .putBoolean("unlit_cel", next.unlitCel)
             .putInt("size_dp", next.sizeDp)
             .putInt("sit_depth_pct", next.sitDepthPct)
+            .putInt("character_opacity_pct", next.characterOpacityPct)
+            .putInt("bottom_safe_margin_dp", next.bottomSafeMarginDp)
             .putInt("idle_fps", next.idleFps)
             .putInt("render_quality", next.renderQuality)
+            .putBoolean("low_power_mode", next.lowPowerMode)
             .putInt("sound_mode", next.soundMode)
             .putBoolean("grid_enabled", next.gridEnabled)
             .putInt("grid_cols", next.gridCols)
@@ -303,6 +366,20 @@ object ChibiPrefs {
             .putInt("touch_area_pct", next.touchAreaPct)
             .putBoolean("touch_locked", next.touchLocked)
             .putBoolean("keyboard_lift", next.keyboardLift)
+            .putInt("keyboard_offset_dp", next.keyboardOffsetDp)
+            .putString("user_name", next.userName.ifBlank { "Sensei" })
+            .putInt("language_mode", next.languageMode)
+            .putBoolean("has_completed_onboarding", next.hasCompletedOnboarding)
+            .putBoolean("reactions_master", next.reactionsMaster)
+            .putBoolean("react_music", next.reactMusic)
+            .putBoolean("react_silent", next.reactSilent)
+            .putBoolean("react_airplane", next.reactAirplane)
+            .putBoolean("react_battery", next.reactBattery)
+            .putBoolean("react_audio_device", next.reactAudioDevice)
+            .putBoolean("react_network", next.reactNetwork)
+            .putBoolean("react_torch", next.reactTorch)
+            .putBoolean("react_theme", next.reactTheme)
+            .putBoolean("react_social_media", next.reactSocialMedia)
             .putInt("appearance_mode", next.appearanceMode)
             .putInt("app_icon_index", next.appIconIndex)
             .putInt("season_mode", next.seasonMode)
@@ -314,8 +391,15 @@ object ChibiPrefs {
             .putLong("about_banner_version", next.aboutBannerVersion)
             .putString("intro_icon_path", next.introIconPath)
             .putLong("intro_icon_version", next.introIconVersion)
+            .putString("profile_avatar_path", next.profileAvatarPath)
+            .putLong("profile_avatar_version", next.profileAvatarVersion)
+            .putString("profile_id", next.profileId)
+            .putLong("companion_time_seconds", next.companionTimeSeconds)
+            .putLong("interaction_count", next.interactionCount)
             .putBoolean("use_builtin_sample", next.useBuiltInSample)
             .putStringSet("hidden_models", next.hiddenModels)
+            .putLong("last_ota_check_ms", next.lastOtaCheckMs)
+            .putString("dismissed_ota_tag", next.dismissedOtaTag)
             .apply()
         return next
     }
@@ -381,6 +465,37 @@ object ChibiPrefs {
         return update(ctx) {
             it.copy(introIconPath = "", introIconVersion = System.currentTimeMillis())
         }
+    }
+
+    fun saveProfileAvatar(ctx: Context, uri: Uri): ChibiConfig? {
+        val out = avatarFile(ctx)
+        if (!saveScaledPhoto(ctx, uri, out, 512)) return null
+        return update(ctx) {
+            it.copy(
+                profileAvatarPath = out.absolutePath,
+                profileAvatarVersion = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun clearProfileAvatar(ctx: Context): ChibiConfig {
+        avatarFile(ctx).delete()
+        return update(ctx) {
+            it.copy(profileAvatarPath = "", profileAvatarVersion = System.currentTimeMillis())
+        }
+    }
+
+    fun incrementInteractions(ctx: Context, delta: Long = 1L) {
+        val p = prefs(ctx)
+        val next = p.getLong("interaction_count", 0L) + delta
+        p.edit().putLong("interaction_count", next).apply()
+    }
+
+    fun addCompanionSeconds(ctx: Context, deltaSec: Long) {
+        if (deltaSec <= 0L) return
+        val p = prefs(ctx)
+        val next = p.getLong("companion_time_seconds", 0L) + deltaSec
+        p.edit().putLong("companion_time_seconds", next).apply()
     }
 
     fun listModels(ctx: Context): List<ChibiModelEntry> {

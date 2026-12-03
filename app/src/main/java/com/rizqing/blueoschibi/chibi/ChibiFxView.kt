@@ -47,8 +47,18 @@ class ChibiFxView(context: Context) : View(context) {
 
     private val placedRects = ArrayList<RectF>(6)
     private val rectPool = Array(6) { RectF() }
+    private var originXDp = 0f
+    private var originYDp = 0f
+    var topSafeMarginDp = 8f
+
+    fun setOriginOffsetDp(ox: Float, oy: Float) {
+        originXDp = ox
+        originYDp = oy
+    }
+
     private val emotes = ArrayList<Emote>()
     private val speech = ArrayList<Speech>()
+    private var lastSpeakAt = 0L
     private var handX = -1f
     private var handY = -1f
     private var ghostKind = -1
@@ -66,7 +76,12 @@ class ChibiFxView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun speak(text: String, pos: () -> Pair<Float, Float>) {
+    fun speak(text: String, force: Boolean = false, pos: () -> Pair<Float, Float>) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastSpeakAt < 2500L && speech.any { it.pos === pos }) {
+            return
+        }
+        lastSpeakAt = now
         val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         words.color = if (dark) 0xFFF3F6FF.toInt() else 0xFF16233A.toInt()
@@ -78,9 +93,9 @@ class ChibiFxView(context: Context) : View(context) {
             .setMaxLines(3)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
-        val now = SystemClock.uptimeMillis()
+        // Strictly limit each chibi to ONE active speech bubble at a time
         speech.removeAll { it.pos === pos }
-        speech += Speech(layout, now, now + (2000L + 60L * text.length).coerceAtMost(7000L), pos)
+        speech += Speech(layout, now, now + (2200L + 55L * text.length).coerceAtMost(6500L), pos)
         invalidate()
     }
 
@@ -129,8 +144,10 @@ class ChibiFxView(context: Context) : View(context) {
             val s = (0.2f + 0.8f * (1 - (1 - k) * (1 - k))) * 20 * dp
             val a = if (now - e.at > LIFE - 300) ((LIFE - (now - e.at)) / 300f).coerceIn(0f, 1f) else 1f
             // Offset emote to the top-right of the chibi's head so it never collides with centered speech bubbles
-            val ex = ((x + 28f) * dp).coerceIn(s + 4f * dp, max(s + 4f * dp, width - s - 4f * dp))
-            val ey = ((y - 6f) * dp).coerceAtLeast(s + 4f * dp)
+            val lx = x - originXDp
+            val ly = y - originYDp
+            val ex = ((lx + 28f) * dp).coerceIn(s + 4f * dp, max(s + 4f * dp, width - s - 4f * dp))
+            val ey = ((ly - 6f) * dp).coerceAtLeast(s + 4f * dp)
             drawEmote(c, e.kind, ex, ey, s, a)
         }
         if (handX >= 0) drawHand(c, handX * dp, (handY - 10) * dp, 24 * dp)
@@ -144,8 +161,8 @@ class ChibiFxView(context: Context) : View(context) {
 
     private fun drawSpeech(c: Canvas, s: Speech, now: Long) {
         val (hx, hy) = s.pos()
-        val ax = hx * dp
-        val ay = hy * dp
+        val ax = (hx - originXDp) * dp
+        val ay = (hy - originYDp) * dp
         val fadeIn = min(1f, (now - s.at) / 180f)
         val fadeOut = ((s.until - now) / 250f).coerceIn(0f, 1f)
         val a = min(fadeIn, fadeOut)
@@ -155,8 +172,9 @@ class ChibiFxView(context: Context) : View(context) {
         val bw = s.layout.width + 2 * pad
         val bh = s.layout.height + 1.4f * pad
         val minMargin = 8 * dp
+        val minTop = max(8f, topSafeMarginDp) * dp
         val left = (ax - bw / 2f).coerceIn(minMargin, max(minMargin, width - bw - minMargin))
-        var top = (ay - tail - bh).coerceAtLeast(minMargin)
+        var top = (ay - tail - bh).coerceAtLeast(minTop)
 
         // Prevent multiple speech bubbles from stacking on top of each other
         val gap = 6 * dp
@@ -166,7 +184,7 @@ class ChibiFxView(context: Context) : View(context) {
                 if (left < r.right + gap && left + bw + gap > r.left &&
                     top < r.bottom + gap && top + bh + gap > r.top
                 ) {
-                    top = (r.top - bh - gap).coerceAtLeast(minMargin)
+                    top = (r.top - bh - gap).coerceAtLeast(minTop)
                     bumped = true
                 }
             }

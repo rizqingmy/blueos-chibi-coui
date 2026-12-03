@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rizqing.blueoschibi.BuildConfig
 import com.rizqing.blueoschibi.R
+import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.OtaReleaseInfo
 import com.rizqing.blueoschibi.data.RepoHelper
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
@@ -68,6 +69,7 @@ import java.io.File
 
 @Composable
 fun SoftwareUpdateScreen(
+    config: ChibiConfig,
     onClose: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
@@ -156,24 +158,26 @@ fun SoftwareUpdateScreen(
         else -> "Official Version • Up to date"
     }
 
-    Scaffold(
-        topBar = {
-            SmallTopAppBar(
-                title = "Software Update",
-                subtitle = "BA Companion",
-                actions = {
-                    TextButton(
-                        text = "Done",
-                        onClick = onClose,
-                    )
-                },
-            )
-        },
+    CouiGlassBackdrop(config = config) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                SmallTopAppBar(
+                    title = "Software Update",
+                    subtitle = "BA Companion",
+                    actions = {
+                        TextButton(
+                            text = "Done",
+                            onClick = onClose,
+                        )
+                    },
+                )
+            },
         bottomBar = {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(COUITheme.colorScheme.background)
+                    .background(couiCanvasColor(config))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 if (updateAvailable && rel != null) {
@@ -208,14 +212,18 @@ fun SoftwareUpdateScreen(
                             }
                         },
                         colors = ButtonDefaults.textButtonColorsPrimary(),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(999.dp)),
                     )
                 } else {
                     TextButton(
                         text = if (checking) "Checking..." else "Check for Updates",
                         onClick = runCheck,
                         colors = ButtonDefaults.textButtonColorsPrimary(),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(999.dp)),
                     )
                 }
             }
@@ -226,15 +234,15 @@ fun SoftwareUpdateScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(innerPadding)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 28.dp,
+                cornerRadius = 26.dp,
                 insideMargin = PaddingValues(horizontal = 20.dp, vertical = 26.dp),
                 colors = CardDefaults.defaultColors(
-                    color = secondary.copy(alpha = 0.55f),
+                    color = couiCardSurface(config),
                 ),
             ) {
                 Column(
@@ -326,22 +334,19 @@ fun SoftwareUpdateScreen(
                 }
             }
 
-            PreferenceCategory(title = "Version Details")
-            CardListGroup {
-                item {
-                    ArrowPreference(
-                        title = "Installed Version",
-                        summary = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                        onClick = {},
-                    )
-                }
-                item {
-                    ArrowPreference(
-                        title = "Update Channel",
-                        summary = "GitHub Releases • rizqingmy/blueos-chibi-coui",
-                        onClick = { onOpenUrl("https://github.com/rizqingmy/blueos-chibi-coui/releases") },
-                    )
-                }
+            Coui17SectionHeader(title = "Version Details")
+            Coui17GroupedCard(config = config) {
+                ArrowPreference(
+                    title = "Installed Version",
+                    summary = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    onClick = {},
+                )
+                Coui17Hairline(config = config)
+                ArrowPreference(
+                    title = "Update Channel",
+                    summary = "GitHub Releases • rizqingmy/blueos-chibi-coui",
+                    onClick = { onOpenUrl("https://github.com/rizqingmy/blueos-chibi-coui/releases") },
+                )
             }
 
             if (rel != null) {
@@ -420,5 +425,6 @@ fun SoftwareUpdateScreen(
                 }
             }
         }
+    }
     }
 }

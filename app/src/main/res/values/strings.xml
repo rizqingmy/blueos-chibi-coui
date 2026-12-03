@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">BA Companion</string>
+    <string name="notif_title">BA Companion Active</string>
+    <string name="notif_stop">Stop Overlay</string>
+    <string name="notif_pat">Pat</string>
+    <string name="notif_lock">Lock Touch</string>
+    <string name="notif_unlock">Unlock</string>
+    <string name="ota_update_title">BA Companion %1$s Available</string>
+    <string name="ota_update_action">Update</string>
+    <string name="tutorial_models_title">Download New Characters</string>
+    <string name="tutorial_models_body">Open the Chibis tab → tap Browse BlueArchiveModels (GitHub) → search and tap any character to download → toggle them ON (up to 5 active at once), or import local .glb / .zip files.</string>
+    <string name="ime_service_desc">Detects when the on-screen keyboard opens in other apps so floating chibis can jump cleanly above it.</string>
 </resources>

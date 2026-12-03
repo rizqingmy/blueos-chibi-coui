@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,8 +22,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
@@ -75,11 +79,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -89,6 +95,7 @@ import com.rizqing.blueoschibi.data.AppIconOptions
 import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiModelEntry
 import com.rizqing.blueoschibi.data.ChibiPrefs
+import com.rizqing.blueoschibi.data.ChibiStrings
 import com.rizqing.blueoschibi.data.HomeGridPresets
 import com.rizqing.blueoschibi.data.OtaReleaseInfo
 import com.rizqing.blueoschibi.data.RemoteChibiModel
@@ -96,6 +103,7 @@ import com.rizqing.blueoschibi.data.RenderQualityLabels
 import com.rizqing.blueoschibi.data.RepoHelper
 import com.rizqing.blueoschibi.data.SeasonModeLabels
 import com.rizqing.blueoschibi.overlay.ChibiOverlayService
+import com.rizqing.blueoschibi.overlay.ImeStateBridge
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.COUIScrollBehavior
 import io.github.suqi8.coui.kmp.basic.Card
@@ -404,20 +412,27 @@ fun MochyMusicIntro(
 @Composable
 fun MainScreen(
     config: ChibiConfig,
+    openOtaOnLaunch: Boolean = false,
     onConfigChange: (ChibiConfig) -> Unit,
 ) {
     val context = LocalContext.current
+    val strings = remember(config.languageMode) { ChibiStrings.forConfig(config) }
     var selectedTab by remember { mutableIntStateOf(0) }
-    var showSoftwareUpdate by remember { mutableStateOf(false) }
+    var showSoftwareUpdate by remember { mutableStateOf(openOtaOnLaunch) }
+    var pendingOtaBanner by remember { mutableStateOf<OtaReleaseInfo?>(null) }
     val roster by ChibiPrefs.rosterState.collectAsState()
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         ChibiPrefs.refreshRoster(context)
-        RepoHelper.checkLatestOta().onSuccess { rel ->
-            if (rel != null && rel.isUpdateAvailable) {
-                RepoHelper.notifyUpdateIfNew(context, rel)
-                statusBanner = "Update ${rel.tagName} available! Check Settings > Software Update."
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - config.lastOtaCheckMs >= 6 * 3600_000L) {
+            onConfigChange(ChibiPrefs.update(context) { it.copy(lastOtaCheckMs = nowMs) })
+            RepoHelper.checkLatestOta().onSuccess { rel ->
+                if (rel != null && rel.isUpdateAvailable && rel.tagName != config.dismissedOtaTag) {
+                    RepoHelper.notifyUpdateIfNew(context, rel)
+                    pendingOtaBanner = rel
+                }
             }
         }
     }
@@ -438,6 +453,18 @@ fun MainScreen(
             val res = ChibiPrefs.importFromUri(context, uri)
             statusBanner = res.message
             refreshInventory()
+        }
+    }
+
+    val avatarPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val updated = ChibiPrefs.saveProfileAvatar(context, uri)
+            if (updated != null) {
+                onConfigChange(updated)
+                statusBanner = "Updated profile avatar."
+            }
         }
     }
 
@@ -524,6 +551,7 @@ fun MainScreen(
 
     if (showSoftwareUpdate) {
         SoftwareUpdateScreen(
+            config = config,
             onClose = { showSoftwareUpdate = false },
             onOpenUrl = openUrl,
         )
@@ -533,8 +561,10 @@ fun MainScreen(
     val currentTab = AppTab.entries[selectedTab]
     val scrollBehavior = COUIScrollBehavior()
 
-    Scaffold(
-        topBar = {
+    CouiGlassBackdrop(config = config) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
             val subtitleText = if (config.overlayEnabled) {
                 "Overlay Active • ${config.gridCols}×${config.gridRows}"
             } else {
@@ -565,11 +595,17 @@ fun MainScreen(
                         AppTab.Settings -> COUIIcons.CouiSettingsIcon
                         AppTab.About -> SquarePhoneIcon
                     }
+                    val label = when (tab) {
+                        AppTab.Stage -> strings.tabStage
+                        AppTab.Characters -> strings.tabChibis
+                        AppTab.Settings -> strings.tabSettings
+                        AppTab.About -> strings.tabAbout
+                    }
                     FloatingNavigationBarItem(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
                         icon = icon,
-                        label = tab.label,
+                        label = label,
                     )
                 }
             }
@@ -579,7 +615,14 @@ fun MainScreen(
             AppTab.Stage -> StageTab(
                 innerPadding = innerPadding,
                 config = config,
+                strings = strings,
                 activeSummary = activeSummary,
+                otaBanner = pendingOtaBanner,
+                onOpenOta = { showSoftwareUpdate = true },
+                onDismissOta = { tag ->
+                    pendingOtaBanner = null
+                    onConfigChange(ChibiPrefs.update(context) { it.copy(dismissedOtaTag = tag) })
+                },
                 onToggleOverlay = requestToggleOverlay,
             )
             AppTab.Characters -> CharactersTab(
@@ -619,6 +662,7 @@ fun MainScreen(
                 innerPadding = innerPadding,
                 scrollModifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
                 config = config,
+                strings = strings,
                 statusBanner = statusBanner,
                 onUpdateConfig = { updater ->
                     val next = ChibiPrefs.update(context, updater)
@@ -643,6 +687,9 @@ fun MainScreen(
                     )
                 },
                 onOpenSoftwareUpdate = { showSoftwareUpdate = true },
+                onReplayTutorial = {
+                    onConfigChange(ChibiPrefs.update(context) { it.copy(hasCompletedOnboarding = false) })
+                },
                 onOpenBatteryOptimization = {
                     try {
                         context.startActivity(
@@ -655,6 +702,20 @@ fun MainScreen(
                         try {
                             context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                         } catch (_: Exception) {
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Open Battery Usage > Allow Background Activity",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 },
@@ -663,10 +724,20 @@ fun MainScreen(
                 innerPadding = innerPadding,
                 scrollModifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
                 config = config,
+                strings = strings,
                 models = models,
                 voiceCount = voiceCount,
+                onUpdateConfig = { updater ->
+                    onConfigChange(ChibiPrefs.update(context, updater))
+                },
                 onPickBanner = {
                     bannerPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onPickAvatar = {
+                    avatarPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onResetAvatar = {
+                    onConfigChange(ChibiPrefs.clearProfileAvatar(context))
                 },
                 onResetBanner = {
                     onConfigChange(ChibiPrefs.clearAboutBanner(context))
@@ -676,6 +747,7 @@ fun MainScreen(
             )
         }
     }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -683,15 +755,32 @@ fun MainScreen(
 private fun StageTab(
     innerPadding: PaddingValues,
     config: ChibiConfig,
+    strings: com.rizqing.blueoschibi.data.AppStrings,
     activeSummary: String,
+    otaBanner: OtaReleaseInfo?,
+    onOpenOta: () -> Unit,
+    onDismissOta: (String) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val powerMgr = remember { context.getSystemService(PowerManager::class.java) }
     val stageView = remember { ChibiStageView(context) }
 
-    DisposableEffect(Unit) {
-        onDispose { stageView.dispose() }
+    DisposableEffect(lifecycleOwner, stageView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> stageView.setStageVisible(false)
+                Lifecycle.Event.ON_RESUME -> stageView.setStageVisible(true)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            stageView.dispose()
+        }
     }
 
     var stageWidthDp by remember { mutableIntStateOf(360) }
@@ -721,6 +810,47 @@ private fun StageTab(
             .padding(innerPadding)
             .padding(horizontal = 14.dp),
     ) {
+        if (otaBanner != null) {
+            Spacer(Modifier.height(6.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.defaultColors(color = COUITheme.colorScheme.secondaryContainer),
+                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = String.format(strings.updateAvailableBanner, otaBanner.tagName),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
+                            color = COUITheme.colorScheme.labelPrimary,
+                        )
+                        Text(
+                            text = otaBanner.title,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            text = strings.dismiss,
+                            onClick = { onDismissOta(otaBanner.tagName) },
+                        )
+                        TextButton(
+                            text = strings.updateNow,
+                            onClick = onOpenOta,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(6.dp))
 
         Card(
@@ -816,10 +946,13 @@ private fun StageTab(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                SeasonalAtmosphereOverlay(
-                    seasonMode = config.seasonMode,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                val lowPower = config.lowPowerMode || (powerMgr?.isPowerSaveMode == true)
+                if (!lowPower) {
+                    SeasonalAtmosphereOverlay(
+                        seasonMode = config.seasonMode,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
@@ -829,21 +962,27 @@ private fun StageTab(
             modifier = Modifier.fillMaxWidth(),
             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            FlowRow(
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
             ) {
-                Chip(selected = false, onClick = { stageView.triggerPatAll() }, label = "Headpat")
-                Chip(selected = false, onClick = { stageView.triggerHopAll() }, label = "Hop")
-                Chip(selected = false, onClick = { stageView.triggerDanceAll() }, label = "Dance")
-                Chip(selected = false, onClick = { stageView.triggerGift(0) }, label = "Cake")
-                Chip(selected = false, onClick = { stageView.triggerGift(1) }, label = "Flower")
-                Chip(selected = false, onClick = { stageView.triggerGift(2) }, label = "Gift Box")
+                item { Chip(selected = false, onClick = { stageView.triggerPatAll() }, label = "Appreciate 💙") }
+                item { Chip(selected = false, onClick = { stageView.triggerHopAll() }, label = "Hop") }
+                item { Chip(selected = false, onClick = { stageView.triggerDanceAll() }, label = "Dance") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("music_on") }, label = "Music ♪") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("silent_on") }, label = "Silent 🔇") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("airplane_on") }, label = "Airplane ✈️") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("charge_on") }, label = "Charge ⚡") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("battery_low") }, label = "Low Batt 🪫") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("torch_on") }, label = "Torch 🔦") }
+                item { Chip(selected = false, onClick = { stageView.triggerGift(0) }, label = "Cake") }
+                item { Chip(selected = false, onClick = { stageView.triggerGift(1) }, label = "Flower") }
+                item { Chip(selected = false, onClick = { stageView.triggerGift(2) }, label = "Gift Box") }
             }
             Spacer(Modifier.height(10.dp))
             TextButton(
-                text = if (config.overlayEnabled) "Hide Home Screen Pet" else "Float on Home Screen",
+                text = if (config.overlayEnabled) strings.hideHomePet else strings.floatOnHome,
                 onClick = { onToggleOverlay(!config.overlayEnabled) },
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 modifier = Modifier.fillMaxWidth(),
@@ -890,8 +1029,8 @@ private fun CharactersTab(
             .fillMaxSize()
             .then(scrollModifier),
         contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
+            start = 16.dp,
+            end = 16.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
             bottom = innerPadding.calculateBottomPadding() + 104.dp,
         ),
@@ -1091,6 +1230,7 @@ private fun SettingsTab(
     innerPadding: PaddingValues,
     scrollModifier: Modifier,
     config: ChibiConfig,
+    strings: com.rizqing.blueoschibi.data.AppStrings,
     statusBanner: String?,
     onUpdateConfig: ((ChibiConfig) -> ChibiConfig) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
@@ -1099,11 +1239,13 @@ private fun SettingsTab(
     onResetIntroIcon: () -> Unit,
     onOpenOverlayPermission: () -> Unit,
     onOpenSoftwareUpdate: () -> Unit,
+    onReplayTutorial: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasImeA11y by remember { mutableStateOf(ImeStateBridge.isEnabled(context)) }
     var ignoringBattery by remember {
         val pm = context.getSystemService(PowerManager::class.java)
         mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
@@ -1112,6 +1254,7 @@ private fun SettingsTab(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPerm = Settings.canDrawOverlays(context)
+                hasImeA11y = ImeStateBridge.isEnabled(context)
                 val pm = context.getSystemService(PowerManager::class.java)
                 ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
             }
@@ -1140,8 +1283,8 @@ private fun SettingsTab(
             .fillMaxSize()
             .then(scrollModifier),
         contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
+            start = 16.dp,
+            end = 16.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
             bottom = innerPadding.calculateBottomPadding() + 104.dp,
         ),
@@ -1201,6 +1344,48 @@ private fun SettingsTab(
                         summary = "Move chibis above keyboard while typing",
                     )
                 }
+                if (config.keyboardLift) {
+                    item {
+                        ArrowPreference(
+                            title = "Keyboard Detector Service",
+                            summary = if (hasImeA11y) {
+                                "Enabled • Reliably detects keyboard in WhatsApp & other apps"
+                            } else {
+                                "Tap to Enable in Accessibility Settings"
+                            },
+                            onClick = {
+                                try {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                } catch (_: Exception) {
+                                }
+                            },
+                        )
+                    }
+                    item {
+                        SliderPreference(
+                            value = config.keyboardOffsetDp.toFloat(),
+                            onValueChange = { v -> onUpdateConfig { it.copy(keyboardOffsetDp = v.roundToInt()) } },
+                            title = "Manual Keyboard Height Fallback",
+                            summary = if (config.keyboardOffsetDp == 0) "Auto-detect only (0 dp)" else "Fallback lift: ${config.keyboardOffsetDp} dp",
+                            valueText = if (config.keyboardOffsetDp == 0) "Auto" else "${config.keyboardOffsetDp} dp",
+                            valueRange = 0f..340f,
+                        )
+                    }
+                }
+                item {
+                    SliderPreference(
+                        value = config.bottomSafeMarginDp.toFloat(),
+                        onValueChange = { v -> onUpdateConfig { it.copy(bottomSafeMarginDp = v.roundToInt()) } },
+                        title = if (strings.isBm) "Zon Selamat Bawah" else "Bottom Safe Margin",
+                        summary = if (config.bottomSafeMarginDp == 0) {
+                            "Off (0 dp) • Raise to keep chibis above keyboard"
+                        } else {
+                            "Clamped ${config.bottomSafeMarginDp} dp above bottom edge"
+                        },
+                        valueText = "${config.bottomSafeMarginDp} dp",
+                        valueRange = 0f..360f,
+                    )
+                }
                 item {
                     SliderPreference(
                         value = config.touchAreaPct.toFloat(),
@@ -1228,10 +1413,123 @@ private fun SettingsTab(
                 }
                 item {
                     ArrowPreference(
-                        title = "Keep Running in Background",
-                        summary = if (ignoringBattery) "Battery optimization disabled • Stays alive" else "Tap to disable battery optimization",
+                        title = strings.keepRunningTitle,
+                        summary = if (ignoringBattery) strings.keepRunningAllowed else strings.keepRunningTap,
                         onClick = onOpenBatteryOptimization,
                     )
+                }
+            }
+        }
+
+        item {
+            Coui17SectionHeader(title = "Language & Guide")
+            Coui17GroupedCard(config = config) {
+                OverlayDropdownPreference(
+                    items = listOf("System Default", "English", "Bahasa Melayu"),
+                    selectedIndex = config.languageMode.coerceIn(0, 2),
+                    title = strings.languageTitle,
+                    summary = strings.languageSummary,
+                    onSelectedIndexChange = { idx ->
+                        onUpdateConfig { it.copy(languageMode = idx) }
+                    },
+                )
+                Coui17Hairline(config = config)
+                ArrowPreference(
+                    title = strings.replayTutorial,
+                    summary = strings.replayTutorialSummary,
+                    onClick = onReplayTutorial,
+                )
+            }
+        }
+
+        item {
+            PreferenceCategory(title = "System Reactions")
+            CardListGroup {
+                item {
+                    SwitchPreference(
+                        checked = config.reactionsMaster,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(reactionsMaster = v) } },
+                        title = "Enable System Reactions",
+                        summary = "Chibis react live to phone events",
+                    )
+                }
+                if (config.reactionsMaster) {
+                    item {
+                        SwitchPreference(
+                            checked = config.reactMusic,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactMusic = v) } },
+                            title = "Music / Media Playback",
+                            summary = "Dance with ♪ when music plays",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactSilent,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactSilent = v) } },
+                            title = "Silent / Vibrate Mode",
+                            summary = "Go quiet & pause chatter in Silent Mode",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactAirplane,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactAirplane = v) } },
+                            title = "Airplane Mode",
+                            summary = "Playful takeoff & landing reactions",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactBattery,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactBattery = v) } },
+                            title = "Charging & Battery",
+                            summary = "React to charger, <=15% low, and 100% full",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactAudioDevice,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactAudioDevice = v) } },
+                            title = "Earphones & Bluetooth Audio",
+                            summary = "React when headphones or BT audio connect",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactNetwork,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactNetwork = v) } },
+                            title = "Wi-Fi / Network Status",
+                            summary = "React when network drops or reconnects",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactTorch,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactTorch = v) } },
+                            title = "Flashlight / Torch",
+                            summary = "React when camera flashlight turns on",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactTheme,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactTheme = v) } },
+                            title = "Dark / Light Mode",
+                            summary = "React when system theme switches",
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            checked = config.reactSocialMedia,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactSocialMedia = v) } },
+                            title = if (strings.isBm) "Peringatan Media Sosial" else "Social Media Reminders",
+                            summary = if (strings.isBm) {
+                                "Peringatan mesra selepas 15 minit di TikTok, IG, YT, X"
+                            } else {
+                                "Friendly break reminders in TikTok, IG, YT, X (15m cooldown)"
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1415,6 +1713,18 @@ private fun SettingsTab(
             PreferenceCategory(title = "Performance & Renderer")
             CardListGroup {
                 item {
+                    SwitchPreference(
+                        checked = config.lowPowerMode,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(lowPowerMode = v) } },
+                        title = if (strings.isBm) "Mod Jimat Bateri" else "Low Power Mode",
+                        summary = if (strings.isBm) {
+                            "Hadkan 12–24 FPS, resolusi 0.7x & matikan partikel"
+                        } else {
+                            "Cap 12–24 FPS, 0.7x dynamic res & disable stage particles"
+                        },
+                    )
+                }
+                item {
                     OverlayDropdownPreference(
                         items = RenderQualityLabels,
                         selectedIndex = config.renderQuality,
@@ -1450,6 +1760,16 @@ private fun SettingsTab(
                         summary = "Consistent visual height for all models",
                         valueText = "${config.sizeDp} dp",
                         valueRange = 80f..170f,
+                    )
+                }
+                item {
+                    SliderPreference(
+                        value = config.characterOpacityPct.toFloat(),
+                        onValueChange = { v -> onUpdateConfig { it.copy(characterOpacityPct = v.roundToInt()) } },
+                        title = if (strings.isBm) "Kelegapan Watak" else "Character Opacity",
+                        summary = "Fade overlay chibis live without restarting",
+                        valueText = "${config.characterOpacityPct}%",
+                        valueRange = 20f..100f,
                     )
                 }
                 item {
@@ -1497,15 +1817,29 @@ private fun AboutTab(
     innerPadding: PaddingValues,
     scrollModifier: Modifier,
     config: ChibiConfig,
+    strings: com.rizqing.blueoschibi.data.AppStrings,
     models: List<ChibiModelEntry>,
     voiceCount: Int,
+    onUpdateConfig: ((ChibiConfig) -> ChibiConfig) -> Unit,
     onPickBanner: () -> Unit,
+    onPickAvatar: () -> Unit,
+    onResetAvatar: () -> Unit,
     onResetBanner: () -> Unit,
     onOpenSoftwareUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onUpdateConfig { ChibiPrefs.load(context) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var otaChecking by remember { mutableStateOf(false) }
     var otaStatus by remember { mutableStateOf("Tap to check rizqingmy/blueos-chibi-coui releases") }
     var otaRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
@@ -1513,6 +1847,18 @@ private fun AboutTab(
     var otaProgress by remember { mutableIntStateOf(0) }
     var otaApkFile by remember { mutableStateOf<File?>(null) }
 
+    val avatarBitmap = remember(config.profileAvatarPath, config.profileAvatarVersion) {
+        val f = config.profileAvatarPath.takeIf { it.isNotEmpty() }?.let(::File)
+        if (f != null && f.isFile) {
+            try {
+                BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+    }
     val bannerBitmap = remember(config.aboutBannerPath, config.aboutBannerVersion) {
         val f = config.aboutBannerPath.takeIf { it.isNotEmpty() }?.let(::File)
         if (f != null && f.isFile) {
@@ -1537,13 +1883,272 @@ private fun AboutTab(
             .fillMaxSize()
             .then(scrollModifier),
         contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
+            start = 16.dp,
+            end = 16.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
             bottom = innerPadding.calculateBottomPadding() + 104.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            var showEditProfile by remember { mutableStateOf(false) }
+            var profileNameDraft by remember(config.userName) { mutableStateOf(config.userName) }
+            val dark = isCouiDark(config)
+            val statCardBg = if (dark) Color(0xFF141418) else couiCardSurface(config)
+
+            if (showEditProfile) {
+                Dialog(onDismissRequest = { showEditProfile = false }) {
+                    Coui17GroupedCard(config = config, cornerRadius = 26.dp) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = if (strings.isBm) "Ubah Profil" else "Edit Profile",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = COUITheme.colorScheme.labelPrimary,
+                            )
+                            TextField(
+                                value = profileNameDraft,
+                                onValueChange = { profileNameDraft = it },
+                                label = "Sensei",
+                                useLabelAsPlaceholder = true,
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(
+                                    text = if (strings.isBm) "Tukar Foto" else "Change Avatar",
+                                    onClick = onPickAvatar,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (avatarBitmap != null) {
+                                    TextButton(
+                                        text = "Reset",
+                                        onClick = onResetAvatar,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(
+                                    text = if (strings.isBm) "Batal" else "Cancel",
+                                    onClick = { showEditProfile = false },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    text = if (strings.isBm) "Simpan" else "Save",
+                                    onClick = {
+                                        onUpdateConfig { it.copy(userName = profileNameDraft.trim().ifBlank { "Sensei" }) }
+                                        showEditProfile = false
+                                    },
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(if (dark) Color(0xFF0E0E13) else couiCardSurface(config))
+                    .border(1.dp, couiGlassBorderBrush(dark), RoundedCornerShape(26.dp)),
+            ) {
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val step = 18.dp.toPx()
+                    val dotColor = if (dark) Color(0x16FFFFFF) else Color(0x12000000)
+                    var x = step * 0.5f
+                    while (x < size.width) {
+                        var y = step * 0.5f
+                        while (y < size.height) {
+                            drawCircle(color = dotColor, radius = 1.dp.toPx(), center = Offset(x, y))
+                            y += step
+                        }
+                        x += step
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(COUITheme.colorScheme.secondaryContainer)
+                            .border(1.5.dp, couiGlassBorderBrush(dark), CircleShape)
+                            .clickable { onPickAvatar() },
+                    ) {
+                        if (avatarBitmap != null) {
+                            Image(
+                                bitmap = avatarBitmap,
+                                contentDescription = "Profile Avatar",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_launcher_art),
+                                contentDescription = "Profile Avatar",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = config.userName,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = COUITheme.colorScheme.labelPrimary,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "PROFILE ${config.profileId}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = COUITheme.colorScheme.labelSecondary,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (dark) Color(0xFF1E1E24) else COUITheme.colorScheme.secondaryContainer)
+                            .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(999.dp))
+                            .clickable {
+                                profileNameDraft = config.userName
+                                showEditProfile = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = if (strings.isBm) "Ubah profil" else "Edit profile",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = COUITheme.colorScheme.labelPrimary,
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Coui17Hairline(config = config)
+                    Spacer(Modifier.height(14.dp))
+
+                    val totalMin = (config.companionTimeSeconds / 60L).toInt()
+                    val hrs = totalMin / 60
+                    val mins = totalMin % 60
+                    val timeText = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .width(154.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(statCardBg)
+                                    .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
+                                    .padding(14.dp),
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "COMPANION TIME",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = COUITheme.colorScheme.labelSecondary,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = timeText,
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = COUITheme.colorScheme.labelPrimary,
+                                    )
+                                    Text(
+                                        text = "ALL TIME",
+                                        fontSize = 10.sp,
+                                        color = COUITheme.colorScheme.labelSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .width(140.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(statCardBg)
+                                    .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
+                                    .padding(14.dp),
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "INTERACTIONS",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = COUITheme.colorScheme.labelSecondary,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "${config.interactionCount}",
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = COUITheme.colorScheme.labelPrimary,
+                                    )
+                                    Text(
+                                        text = "Taps & pats",
+                                        fontSize = 10.sp,
+                                        color = COUITheme.colorScheme.labelSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .width(140.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(statCardBg)
+                                    .border(0.8.dp, couiGlassBorderBrush(dark), RoundedCornerShape(20.dp))
+                                    .padding(14.dp),
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "CHIBI ROSTER",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = COUITheme.colorScheme.labelSecondary,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "$enabledCount / ${models.size}",
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = COUITheme.colorScheme.labelPrimary,
+                                    )
+                                    Text(
+                                        text = "Active models",
+                                        fontSize = 10.sp,
+                                        color = COUITheme.colorScheme.labelSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -1737,18 +2342,35 @@ private fun AboutTab(
         }
 
         item {
-            PreferenceCategory(title = "Software Update (OTA)")
-            CardListGroup {
-                item {
-                    ArrowPreference(
-                        title = if (otaChecking) "Checking GitHub Releases..." else "Software Update",
-                        summary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && config.monetEnabled) {
-                            "Monet Active • $otaStatus"
+            Coui17SectionHeader(title = "Software Update")
+            Coui17GroupedCard(config = config) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenSoftwareUpdate() }
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.softwareUpdate,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = COUITheme.colorScheme.labelPrimary,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        val themeTag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && config.monetEnabled) {
+                            "Monet Active"
                         } else {
-                            "Static Theme • $otaStatus"
-                        },
-                        onClick = onOpenSoftwareUpdate,
-                    )
+                            "Static Theme"
+                        }
+                        Text(
+                            text = "v${RepoHelper.APP_VERSION_NAME} • $themeTag • $otaStatus",
+                            fontSize = 12.sp,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                    }
                 }
             }
             val rel = otaRelease

@@ -18,6 +18,7 @@ import com.rizqing.blueoschibi.data.ChibiPrefs
 import com.rizqing.blueoschibi.ui.BlueOSChibiTheme
 import com.rizqing.blueoschibi.ui.MainScreen
 import com.rizqing.blueoschibi.ui.MochyMusicIntro
+import com.rizqing.blueoschibi.ui.OnboardingScreen
 import com.rizqing.blueoschibi.ui.isThemeDark
 
 class MainActivity : ComponentActivity() {
@@ -51,9 +52,16 @@ class MainActivity : ComponentActivity() {
                             config = config,
                             onFinished = { showIntro = false },
                         )
+                    } else if (!config.hasCompletedOnboarding) {
+                        OnboardingScreen(
+                            config = config,
+                            onConfigChange = { config = it },
+                            onFinished = { config = ChibiPrefs.load(this@MainActivity) },
+                        )
                     } else {
                         MainScreen(
                             config = config,
+                            openOtaOnLaunch = intent?.getBooleanExtra("open_ota", false) == true,
                             onConfigChange = { config = it },
                         )
                     }
