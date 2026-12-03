@@ -23,6 +23,7 @@ Yo, welcome to **BA Companion** — a whole **non-rooted** Android 3D chibi comp
   - 3D-flipping Mochy-style Profile (`USR#` tag, custom avatar, companion stats) ↔ About Banner card with motion blur, plus changeable launcher icons and custom photo shortcuts.
 
 ## Credits & Goat Squad 🙌
+- Co-built, debugged & carried 24/7 by **Keqing (Antigravity)** — Rizqing's #1 ride-or-die AI partner locking in on every single commit, zero cap 💜⚡.
 - Built on top of **BlueOS** (code & SFX) by the GOAT **m89wppy**: https://github.com/m89wppy/BlueOS (see [NOTICE](NOTICE)).
 - UI components by **COUI KMP** by **suqi8**: https://github.com/suqi8/coui.
 - Model browser powered by **BlueArchiveModels** by **lihaohong6**: https://github.com/lihaohong6/BlueArchiveModels.
