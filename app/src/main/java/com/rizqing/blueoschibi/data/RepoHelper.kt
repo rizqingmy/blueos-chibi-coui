@@ -1,11 +1,20 @@
 package com.rizqing.blueoschibi.data
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.rizqing.blueoschibi.BuildConfig
+import com.rizqing.blueoschibi.MainActivity
+import com.rizqing.blueoschibi.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -33,8 +42,8 @@ data class OtaReleaseInfo(
 )
 
 object RepoHelper {
-    const val APP_VERSION_NAME = "1.0.0"
-    const val APP_VERSION_CODE = 1
+    val APP_VERSION_NAME: String get() = BuildConfig.VERSION_NAME
+    val APP_VERSION_CODE: Int get() = BuildConfig.VERSION_CODE
     const val MODELS_REPO_URL = "https://github.com/lihaohong6/BlueArchiveModels"
     private const val MODELS_API = "https://api.github.com/repos/lihaohong6/BlueArchiveModels/contents"
     private const val RELEASES_LATEST_API = "https://api.github.com/repos/rizqingmy/blueos-chibi-coui/releases/latest"
@@ -249,5 +258,40 @@ object RepoHelper {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         ctx.startActivity(installIntent)
+    }
+
+    fun notifyUpdateIfNew(ctx: Context, release: OtaReleaseInfo) {
+        if (!release.isUpdateAvailable) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val prefs = ctx.applicationContext.getSharedPreferences("blueos_chibi_prefs", Context.MODE_PRIVATE)
+        val lastTag = prefs.getString("last_notified_ota_tag", "") ?: ""
+        if (lastTag == release.tagName) return
+        prefs.edit().putString("last_notified_ota_tag", release.tagName).apply()
+
+        val mgr = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "blueos_chibi_updates"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            mgr.createNotificationChannel(
+                NotificationChannel(channelId, "Software Updates", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        val pi = PendingIntent.getActivity(
+            ctx,
+            1091,
+            Intent(ctx, MainActivity::class.java).apply { putExtra("open_ota", true) },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notif = NotificationCompat.Builder(ctx, channelId)
+            .setSmallIcon(R.drawable.ic_chibi_notif)
+            .setContentTitle("BA Companion ${release.tagName} Available")
+            .setContentText("Tap to download and install the new update.")
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        mgr.notify(1091, notif)
     }
 }

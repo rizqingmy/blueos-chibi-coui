@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_bg">#DCE6F2</color>
+    <color name="ic_launcher_bg_sky">#128AFA</color>
+    <color name="ic_launcher_bg_violet">#7C4DFF</color>
+    <color name="ic_launcher_bg_sakura">#E91E63</color>
 </resources>

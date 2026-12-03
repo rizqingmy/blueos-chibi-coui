@@ -3,6 +3,7 @@ package com.rizqing.blueoschibi.chibi
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -72,8 +73,8 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     private var loadedSig = ""
     private var running = false
     private var destroyed = false
-    private var lastFrame = 0L
-    private var lastDraw = 0L
+    private var lastFrameNanos = 0L
+    private var lastDrawNanos = 0L
     private var nextAutoTalk = 0L
     private var nextBanter = 0L
 
@@ -93,6 +94,55 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 chibis.forEach { it.fit(cfg.sizeDp.toFloat()) }
                 gl?.applyQuality()
                 reload()
+            }
+        }
+    }
+
+    private val frame: Choreographer.FrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(nanos: Long) {
+            if (!running || destroyed || chibis.isEmpty()) {
+                running = false
+                return
+            }
+            if (!texture.isAvailable || width == 0 || height == 0) {
+                running = false
+                main.postDelayed({ if (!destroyed) wake() }, 120)
+                return
+            }
+            Choreographer.getInstance().postFrameCallback(this)
+            val capFps = when (cfg.renderQuality) {
+                0 -> if (press?.taken == true || chibis.any { it.busy() }) 30 else min(cfg.idleFps, 24)
+                1 -> if (press?.taken == true || chibis.any { it.busy() }) 60 else cfg.idleFps.coerceIn(24, 60)
+                else -> 60
+            }.coerceAtLeast(15)
+            val minIntervalNanos = (1_000_000_000L / capFps) - 1_500_000L
+            if (lastDrawNanos != 0L && nanos - lastDrawNanos < minIntervalNanos) return
+            val dt = if (lastFrameNanos == 0L) {
+                0.016f
+            } else {
+                ((nanos - lastFrameNanos).coerceIn(1_000_000L, 50_000_000L)) / 1_000_000_000f
+            }
+            lastFrameNanos = nanos
+            lastDrawNanos = nanos
+            val now = SystemClock.uptimeMillis()
+
+            for (i in 0 until chibis.size) {
+                chibis[i].update(dt, now)
+            }
+            checkBanter(now)
+            try {
+                gl?.draw(nanos, screenW, screenH)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Stage draw error", t)
+            }
+            fx.step(now)
+
+            if (cfg.speech && now > nextAutoTalk && chibis.isNotEmpty()) {
+                nextAutoTalk = now + 8500L + (Math.random() * 8000L).toLong()
+                val speaker = chibis.filter { !it.busy() }.randomOrNull()
+                if (speaker != null) {
+                    fx.speak(CUTE_LINES.random()) { speaker.speechAnchor() }
+                }
             }
         }
     }
@@ -202,7 +252,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
     private fun reload() {
         if (destroyed) return
-        val models = ChibiPrefs.listModels(context).filter { it.enabled }
+        val models = ChibiPrefs.listModels(context).filter { it.enabled }.take(ChibiPrefs.MAX_ACTIVE_CHIBIS)
         val sig = models.joinToString("|") { "${it.id}:${it.sizeBytes}:${it.file?.lastModified() ?: 0L}" } +
             "|cel=${cfg.unlitCel}"
         if (sig == loadedSig) return
@@ -232,7 +282,13 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
                 main.post {
                     if (destroyed || sig != loadedSig) return@post
-                    val g = gl ?: Gl().also { gl = it }
+                    val g = gl ?: try {
+                        Gl().also { gl = it }
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Failed initializing Filament stage", t)
+                        null
+                    }
+                    if (g == null) return@post
                     updateEdges()
                     g.load(buf, entry.displayName)?.let { model ->
                         val c = Chibi(model, idx, total)
@@ -262,45 +318,6 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         gl = null
     }
 
-    private val frame = object : Choreographer.FrameCallback {
-        override fun doFrame(nanos: Long) {
-            if (!running || destroyed || chibis.isEmpty()) {
-                running = false
-                return
-            }
-            if (!texture.isAvailable || width == 0 || height == 0) {
-                running = false
-                main.postDelayed({ if (!destroyed) wake() }, 120)
-                return
-            }
-            Choreographer.getInstance().postFrameCallback(this)
-            val now = SystemClock.uptimeMillis()
-            val busy = press?.taken == true || chibis.any { it.busy() }
-            val capFps = when (cfg.renderQuality) {
-                0 -> if (busy) 30 else min(cfg.idleFps, 18)
-                1 -> if (busy) 48 else min(cfg.idleFps, 24)
-                else -> if (busy) 60 else cfg.idleFps.coerceIn(15, 60)
-            }.coerceAtLeast(12)
-            if (now - lastDraw < 1000 / capFps - 2) return
-            val dt = ((now - lastFrame).coerceIn(1, 100)) / 1000f
-            lastFrame = now
-            lastDraw = now
-
-            chibis.forEach { it.update(dt, now) }
-            checkBanter(now)
-            gl?.draw(nanos, screenW, screenH)
-            fx.step(now)
-
-            if (cfg.speech && now > nextAutoTalk && chibis.isNotEmpty()) {
-                nextAutoTalk = now + 8500L + (Math.random() * 8000L).toLong()
-                val speaker = chibis.filter { !it.busy() }.randomOrNull()
-                if (speaker != null) {
-                    fx.speak(CUTE_LINES.random()) { speaker.speechAnchor() }
-                }
-            }
-        }
-    }
-
     private fun checkBanter(now: Long) {
         if (chibis.size < 2 || now < nextBanter) return
         for (i in 0 until chibis.size) {
@@ -325,7 +342,8 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
     private fun wake() {
         if (running || destroyed || chibis.isEmpty()) return
         running = true
-        lastFrame = SystemClock.uptimeMillis()
+        lastFrameNanos = 0L
+        lastDrawNanos = 0L
         Choreographer.getInstance().removeFrameCallback(frame)
         Choreographer.getInstance().postFrameCallback(frame)
     }
@@ -901,7 +919,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             view.scene = scene
             view.camera = camera
             view.blendMode = com.google.android.filament.View.BlendMode.TRANSLUCENT
-            view.colorGrading = ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(engine)
+            view.isPostProcessingEnabled = false
             view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
             view.isShadowingEnabled = false
             view.dithering = com.google.android.filament.View.Dithering.NONE
@@ -919,6 +937,12 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
             ui.isOpaque = false
             ui.renderCallback = object : UiHelper.RendererCallback {
                 override fun onNativeWindowChanged(surface: Surface) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                        } catch (_: Exception) {
+                        }
+                    }
                     swap?.let { engine.destroySwapChain(it) }
                     swap = engine.createSwapChain(surface, ui.swapChainFlags)
                     syncSize(texture.width, texture.height)

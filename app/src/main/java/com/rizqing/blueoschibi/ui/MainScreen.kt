@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -27,6 +28,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +73,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,8 +81,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.rizqing.blueoschibi.R
 import com.rizqing.blueoschibi.chibi.ChibiStageView
+import com.rizqing.blueoschibi.data.AppIconOptions
 import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiModelEntry
 import com.rizqing.blueoschibi.data.ChibiPrefs
@@ -86,6 +94,7 @@ import com.rizqing.blueoschibi.data.OtaReleaseInfo
 import com.rizqing.blueoschibi.data.RemoteChibiModel
 import com.rizqing.blueoschibi.data.RenderQualityLabels
 import com.rizqing.blueoschibi.data.RepoHelper
+import com.rizqing.blueoschibi.data.SeasonModeLabels
 import com.rizqing.blueoschibi.overlay.ChibiOverlayService
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.COUIScrollBehavior
@@ -399,15 +408,27 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
-    var models by remember { mutableStateOf(ChibiPrefs.listModels(context)) }
-    var voiceCount by remember { mutableIntStateOf(ChibiPrefs.listVoices(context).size) }
+    var showSoftwareUpdate by remember { mutableStateOf(false) }
+    val roster by ChibiPrefs.rosterState.collectAsState()
     var statusBanner by remember { mutableStateOf<String?>(null) }
-    var activeSummary by remember { mutableStateOf("Loading...") }
-    var activeCount by remember { mutableIntStateOf(models.count { it.enabled }) }
+
+    LaunchedEffect(Unit) {
+        ChibiPrefs.refreshRoster(context)
+        RepoHelper.checkLatestOta().onSuccess { rel ->
+            if (rel != null && rel.isUpdateAvailable) {
+                RepoHelper.notifyUpdateIfNew(context, rel)
+                statusBanner = "Update ${rel.tagName} available! Check Settings > Software Update."
+            }
+        }
+    }
+
+    val models = roster.allModels
+    val voiceCount = roster.voiceCount
+    val activeCount = roster.activeCount
+    val activeSummary = roster.activeSummary
 
     val refreshInventory = {
-        models = ChibiPrefs.listModels(context)
-        voiceCount = ChibiPrefs.listVoices(context).size
+        ChibiPrefs.refreshRoster(context)
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -421,7 +442,7 @@ fun MainScreen(
     }
 
     val bannerPhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             val updated = ChibiPrefs.saveAboutBanner(context, uri)
@@ -434,8 +455,21 @@ fun MainScreen(
         }
     }
 
+    val customShortcutLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val ok = ChibiPrefs.pinCustomIconShortcut(context, uri)
+            statusBanner = if (ok) {
+                "Home screen shortcut request sent!"
+            } else {
+                "Your launcher does not support pinned shortcuts."
+            }
+        }
+    }
+
     val introIconLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             val updated = ChibiPrefs.saveIntroIcon(context, uri)
@@ -488,6 +522,14 @@ fun MainScreen(
         }
     }
 
+    if (showSoftwareUpdate) {
+        SoftwareUpdateScreen(
+            onClose = { showSoftwareUpdate = false },
+            onOpenUrl = openUrl,
+        )
+        return
+    }
+
     val currentTab = AppTab.entries[selectedTab]
     val scrollBehavior = COUIScrollBehavior()
 
@@ -496,7 +538,7 @@ fun MainScreen(
             val subtitleText = if (config.overlayEnabled) {
                 "Overlay Active • ${config.gridCols}×${config.gridRows}"
             } else {
-                "$activeCount Active Chibi"
+                "$activeCount Active ${if (activeCount == 1) "Chibi" else "Chibis"}"
             }
             if (currentTab == AppTab.Stage) {
                 SmallTopAppBar(
@@ -538,10 +580,6 @@ fun MainScreen(
                 innerPadding = innerPadding,
                 config = config,
                 activeSummary = activeSummary,
-                onStats = { count, summary ->
-                    activeCount = count
-                    activeSummary = summary
-                },
                 onToggleOverlay = requestToggleOverlay,
             )
             AppTab.Characters -> CharactersTab(
@@ -559,9 +597,12 @@ fun MainScreen(
                     refreshInventory()
                 },
                 onToggleModel = { id, enabled ->
-                    ChibiPrefs.toggleModel(context, id, enabled)
-                    onConfigChange(ChibiPrefs.load(context))
-                    refreshInventory()
+                    if (!ChibiPrefs.toggleModel(context, id, enabled)) {
+                        statusBanner = "Maximum ${ChibiPrefs.MAX_ACTIVE_CHIBIS} active chibis allowed at once."
+                    } else {
+                        onConfigChange(ChibiPrefs.load(context))
+                        refreshInventory()
+                    }
                 },
                 onDeleteModel = { id ->
                     ChibiPrefs.deleteModel(context, id)
@@ -585,7 +626,10 @@ fun MainScreen(
                 },
                 onToggleOverlay = requestToggleOverlay,
                 onPickIntroIcon = {
-                    introIconLauncher.launch(arrayOf("image/*"))
+                    introIconLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onPinCustomIcon = {
+                    customShortcutLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onResetIntroIcon = {
                     onConfigChange(ChibiPrefs.clearIntroIcon(context))
@@ -598,10 +642,20 @@ fun MainScreen(
                         ),
                     )
                 },
+                onOpenSoftwareUpdate = { showSoftwareUpdate = true },
                 onOpenBatteryOptimization = {
                     try {
-                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}"),
+                            ),
+                        )
                     } catch (_: Exception) {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        } catch (_: Exception) {
+                        }
                     }
                 },
             )
@@ -612,32 +666,29 @@ fun MainScreen(
                 models = models,
                 voiceCount = voiceCount,
                 onPickBanner = {
-                    bannerPhotoLauncher.launch(arrayOf("image/*"))
+                    bannerPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onResetBanner = {
                     onConfigChange(ChibiPrefs.clearAboutBanner(context))
                 },
+                onOpenSoftwareUpdate = { showSoftwareUpdate = true },
                 onOpenUrl = openUrl,
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StageTab(
     innerPadding: PaddingValues,
     config: ChibiConfig,
     activeSummary: String,
-    onStats: (Int, String) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val stageView = remember { ChibiStageView(context) }
-
-    LaunchedEffect(stageView) {
-        stageView.setOnStatsListener(onStats)
-    }
 
     DisposableEffect(Unit) {
         onDispose { stageView.dispose() }
@@ -703,6 +754,7 @@ private fun StageTab(
                                 card1Rect = ChibiStageView.Plat(l, r, top, ground = false)
                             }
                         },
+                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     colors = CardDefaults.defaultColors(
                         color = COUITheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                     ),
@@ -737,6 +789,7 @@ private fun StageTab(
                                 card2Rect = ChibiStageView.Plat(l, r, top, ground = false)
                             }
                         },
+                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     colors = CardDefaults.defaultColors(
                         color = COUITheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                     ),
@@ -762,6 +815,11 @@ private fun StageTab(
                     factory = { stageView },
                     modifier = Modifier.fillMaxSize(),
                 )
+
+                SeasonalAtmosphereOverlay(
+                    seasonMode = config.seasonMode,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
 
@@ -771,16 +829,17 @@ private fun StageTab(
             modifier = Modifier.fillMaxWidth(),
             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            LazyRow(
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item { Chip(selected = false, onClick = { stageView.triggerPatAll() }, label = "Headpat") }
-                item { Chip(selected = false, onClick = { stageView.triggerHopAll() }, label = "Hop") }
-                item { Chip(selected = false, onClick = { stageView.triggerDanceAll() }, label = "Dance") }
-                item { Chip(selected = false, onClick = { stageView.triggerGift(0) }, label = "Cake") }
-                item { Chip(selected = false, onClick = { stageView.triggerGift(1) }, label = "Flower") }
-                item { Chip(selected = false, onClick = { stageView.triggerGift(2) }, label = "Gift Box") }
+                Chip(selected = false, onClick = { stageView.triggerPatAll() }, label = "Headpat")
+                Chip(selected = false, onClick = { stageView.triggerHopAll() }, label = "Hop")
+                Chip(selected = false, onClick = { stageView.triggerDanceAll() }, label = "Dance")
+                Chip(selected = false, onClick = { stageView.triggerGift(0) }, label = "Cake")
+                Chip(selected = false, onClick = { stageView.triggerGift(1) }, label = "Flower")
+                Chip(selected = false, onClick = { stageView.triggerGift(2) }, label = "Gift Box")
             }
             Spacer(Modifier.height(10.dp))
             TextButton(
@@ -834,7 +893,7 @@ private fun CharactersTab(
             start = 12.dp,
             end = 12.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 24.dp,
+            bottom = innerPadding.calculateBottomPadding() + 104.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -976,7 +1035,7 @@ private fun CharactersTab(
 
         item {
             val enabledCount = models.count { it.enabled }
-            PreferenceCategory(title = "Chibi Roster ($enabledCount / ${models.size} active)")
+            PreferenceCategory(title = "Chibi Roster ($enabledCount / ${ChibiPrefs.MAX_ACTIVE_CHIBIS} max active)")
             CardListGroup {
                 models.forEach { entry ->
                     item(key = entry.id) {
@@ -1036,15 +1095,29 @@ private fun SettingsTab(
     onUpdateConfig: ((ChibiConfig) -> ChibiConfig) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onPickIntroIcon: () -> Unit,
+    onPinCustomIcon: () -> Unit,
     onResetIntroIcon: () -> Unit,
     onOpenOverlayPermission: () -> Unit,
+    onOpenSoftwareUpdate: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
 ) {
     val context = LocalContext.current
-    val hasOverlayPerm = Settings.canDrawOverlays(context)
-    val ignoringBattery = remember {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var ignoringBattery by remember {
         val pm = context.getSystemService(PowerManager::class.java)
-        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPerm = Settings.canDrawOverlays(context)
+                val pm = context.getSystemService(PowerManager::class.java)
+                ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val fpsOptions = listOf("15 FPS (Coolest)", "24 FPS (Smooth)", "30 FPS (Balanced)", "60 FPS (Max)")
     val fpsIndex = when {
@@ -1070,7 +1143,7 @@ private fun SettingsTab(
             start = 12.dp,
             end = 12.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 24.dp,
+            bottom = innerPadding.calculateBottomPadding() + 104.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1155,8 +1228,8 @@ private fun SettingsTab(
                 }
                 item {
                     ArrowPreference(
-                        title = "Keep Alive in Background",
-                        summary = if (ignoringBattery) "Unrestricted • Stays alive when app closed" else "Tap to allow background battery usage",
+                        title = "Keep Running in Background",
+                        summary = if (ignoringBattery) "Battery optimization disabled • Stays alive" else "Tap to disable battery optimization",
                         onClick = onOpenBatteryOptimization,
                     )
                 }
@@ -1203,6 +1276,36 @@ private fun SettingsTab(
                             summary = "Use modern tonal color curves",
                         )
                     }
+                }
+                item {
+                    OverlayDropdownPreference(
+                        items = SeasonModeLabels,
+                        selectedIndex = config.seasonMode.coerceIn(0, SeasonModeLabels.lastIndex),
+                        title = "Season & Atmosphere",
+                        summary = "Canvas particle effect on the Stage screen",
+                        onSelectedIndexChange = { idx ->
+                            onUpdateConfig { it.copy(seasonMode = idx) }
+                        },
+                    )
+                }
+                item {
+                    OverlayDropdownPreference(
+                        items = AppIconOptions.map { it.label },
+                        selectedIndex = config.appIconIndex.coerceIn(0, AppIconOptions.lastIndex),
+                        title = "App Icon",
+                        summary = "Switch launcher icon style",
+                        onSelectedIndexChange = { idx ->
+                            onUpdateConfig { it.copy(appIconIndex = idx) }
+                            ChibiPrefs.applyAppIcon(context, idx)
+                        },
+                    )
+                }
+                item {
+                    ArrowPreference(
+                        title = "Pin Custom Photo Icon",
+                        summary = "Add a home screen shortcut using your own photo",
+                        onClick = onPinCustomIcon,
+                    )
                 }
                 item {
                     ArrowPreference(
@@ -1377,6 +1480,13 @@ private fun SettingsTab(
                         },
                     )
                 }
+                item {
+                    ArrowPreference(
+                        title = "Software Update",
+                        summary = "Current v${RepoHelper.APP_VERSION_NAME} • Check GitHub Releases",
+                        onClick = onOpenSoftwareUpdate,
+                    )
+                }
             }
         }
     }
@@ -1391,6 +1501,7 @@ private fun AboutTab(
     voiceCount: Int,
     onPickBanner: () -> Unit,
     onResetBanner: () -> Unit,
+    onOpenSoftwareUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1429,7 +1540,7 @@ private fun AboutTab(
             start = 12.dp,
             end = 12.dp,
             top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 24.dp,
+            bottom = innerPadding.calculateBottomPadding() + 104.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1630,29 +1741,13 @@ private fun AboutTab(
             CardListGroup {
                 item {
                     ArrowPreference(
-                        title = if (otaChecking) "Checking GitHub Releases..." else "Check for Updates",
-                        summary = otaStatus,
-                        onClick = {
-                            if (!otaChecking && !otaDownloading) {
-                                otaChecking = true
-                                otaStatus = "Checking rizqingmy/blueos-chibi-coui..."
-                                scope.launch {
-                                    RepoHelper.checkLatestOta()
-                                        .onSuccess { rel ->
-                                            otaRelease = rel
-                                            otaStatus = when {
-                                                rel == null -> "No release published yet • Current: v${RepoHelper.APP_VERSION_NAME}"
-                                                rel.isUpdateAvailable -> "Update available: ${rel.tagName} (${rel.title})"
-                                                else -> "Up to date (${rel.tagName})"
-                                            }
-                                        }
-                                        .onFailure {
-                                            otaStatus = "Update check failed: ${it.message}"
-                                        }
-                                    otaChecking = false
-                                }
-                            }
+                        title = if (otaChecking) "Checking GitHub Releases..." else "Software Update",
+                        summary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && config.monetEnabled) {
+                            "Monet Active • $otaStatus"
+                        } else {
+                            "Static Theme • $otaStatus"
                         },
+                        onClick = onOpenSoftwareUpdate,
                     )
                 }
             }
@@ -1776,6 +1871,13 @@ private fun AboutTab(
                             onClick = onResetBanner,
                         )
                     }
+                }
+                item {
+                    ArrowPreference(
+                        title = "Software Update",
+                        summary = "Current v${RepoHelper.APP_VERSION_NAME} • Check GitHub Releases",
+                        onClick = onOpenSoftwareUpdate,
+                    )
                 }
             }
         }

@@ -41,8 +41,10 @@ fun BlueOSChibiTheme(
     config: ChibiConfig,
     content: @Composable () -> Unit,
 ) {
+    val supportsMonet = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val useMonet = config.monetEnabled && supportsMonet
     val schemeMode = when {
-        config.monetEnabled -> when (config.appearanceMode) {
+        useMonet -> when (config.appearanceMode) {
             1 -> ColorSchemeMode.MonetLight
             2 -> ColorSchemeMode.MonetDark
             else -> ColorSchemeMode.MonetSystem
@@ -57,8 +59,8 @@ fun BlueOSChibiTheme(
     val style = MonetPaletteStyles.getOrNull(config.monetStyleIndex)?.second ?: ThemePaletteStyle.TonalSpot
     val spec = if (config.monetSpec2025) ThemeColorSpec.Spec2025 else ThemeColorSpec.Spec2021
 
-    val controller = remember(schemeMode, seed, style, spec) {
-        if (config.monetEnabled) {
+    val controller = remember(schemeMode, seed, style, spec, useMonet) {
+        if (useMonet) {
             ThemeController(
                 colorSchemeMode = schemeMode,
                 keyColor = seed,

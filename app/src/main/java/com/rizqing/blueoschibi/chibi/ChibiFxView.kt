@@ -45,6 +45,8 @@ class ChibiFxView(context: Context) : View(context) {
         val pos: () -> Pair<Float, Float>,
     )
 
+    private val placedRects = ArrayList<RectF>(6)
+    private val rectPool = Array(6) { RectF() }
     private val emotes = ArrayList<Emote>()
     private val speech = ArrayList<Speech>()
     private var handX = -1f
@@ -116,15 +118,20 @@ class ChibiFxView(context: Context) : View(context) {
         emotes.removeAll { now - it.at > LIFE }
         speech.removeAll { now > it.until }
 
-        for (s in speech) {
-            drawSpeech(c, s, now)
+        placedRects.clear()
+        for (i in 0 until speech.size) {
+            drawSpeech(c, speech[i], now)
         }
-        for (e in emotes) {
+        for (i in 0 until emotes.size) {
+            val e = emotes[i]
             val (x, y) = e.pos()
             val k = min(1f, (now - e.at) / 350f)
-            val s = (0.2f + 0.8f * (1 - (1 - k) * (1 - k))) * 22 * dp
+            val s = (0.2f + 0.8f * (1 - (1 - k) * (1 - k))) * 20 * dp
             val a = if (now - e.at > LIFE - 300) ((LIFE - (now - e.at)) / 300f).coerceIn(0f, 1f) else 1f
-            drawEmote(c, e.kind, (x + 18) * dp, (y - 18) * dp, s, a)
+            // Offset emote to the top-right of the chibi's head so it never collides with centered speech bubbles
+            val ex = ((x + 28f) * dp).coerceIn(s + 4f * dp, max(s + 4f * dp, width - s - 4f * dp))
+            val ey = ((y - 6f) * dp).coerceAtLeast(s + 4f * dp)
+            drawEmote(c, e.kind, ex, ey, s, a)
         }
         if (handX >= 0) drawHand(c, handX * dp, (handY - 10) * dp, 24 * dp)
         if (ghostKind >= 0) {
@@ -147,8 +154,30 @@ class ChibiFxView(context: Context) : View(context) {
         val tail = 6 * dp
         val bw = s.layout.width + 2 * pad
         val bh = s.layout.height + 1.4f * pad
-        val left = (ax - bw / 2f).coerceIn(8 * dp, max(8 * dp, width - bw - 8 * dp))
-        val top = (ay - tail - bh).coerceAtLeast(8 * dp)
+        val minMargin = 8 * dp
+        val left = (ax - bw / 2f).coerceIn(minMargin, max(minMargin, width - bw - minMargin))
+        var top = (ay - tail - bh).coerceAtLeast(minMargin)
+
+        // Prevent multiple speech bubbles from stacking on top of each other
+        val gap = 6 * dp
+        for (attempt in 0 until placedRects.size) {
+            var bumped = false
+            for (r in placedRects) {
+                if (left < r.right + gap && left + bw + gap > r.left &&
+                    top < r.bottom + gap && top + bh + gap > r.top
+                ) {
+                    top = (r.top - bh - gap).coerceAtLeast(minMargin)
+                    bumped = true
+                }
+            }
+            if (!bumped) break
+        }
+        if (placedRects.size < rectPool.size) {
+            val slot = rectPool[placedRects.size]
+            slot.set(left, top, left + bw, top + bh)
+            placedRects.add(slot)
+        }
+
         val al = (a * 255).toInt()
 
         bubble.alpha = al

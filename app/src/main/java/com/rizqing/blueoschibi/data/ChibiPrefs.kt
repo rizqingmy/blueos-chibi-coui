@@ -1,12 +1,21 @@
 package com.rizqing.blueoschibi.data
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.zip.ZipInputStream
 import kotlin.math.max
@@ -31,6 +40,8 @@ data class ChibiConfig(
     val touchLocked: Boolean = false,
     val keyboardLift: Boolean = true,
     val appearanceMode: Int = 0, // 0=System, 1=Light, 2=Dark
+    val appIconIndex: Int = 0, // 0=Default, 1=Arona Sky, 2=Keqing Violet, 3=Sakura Pink
+    val seasonMode: Int = 5, // 0=Off, 1=Winter, 2=Spring, 3=Summer, 4=Autumn, 5=Auto
     val monetEnabled: Boolean = true,
     val monetStyleIndex: Int = 0,
     val monetSpec2025: Boolean = true,
@@ -60,6 +71,44 @@ val RenderQualityLabels = listOf(
     "High (4× MSAA)",
 )
 
+data class AppIconOption(val label: String, val aliasClass: String)
+
+val AppIconOptions = listOf(
+    AppIconOption("Default (BA Companion)", "com.rizqing.blueoschibi.LauncherDefault"),
+    AppIconOption("Arona Sky", "com.rizqing.blueoschibi.LauncherSky"),
+    AppIconOption("Keqing Violet", "com.rizqing.blueoschibi.LauncherViolet"),
+    AppIconOption("Sakura Pink", "com.rizqing.blueoschibi.LauncherSakura"),
+)
+
+val SeasonModeLabels = listOf(
+    "Off",
+    "Winter (Snow)",
+    "Spring (Sakura Petals)",
+    "Summer (Glowing Fireflies)",
+    "Autumn (Falling Leaves)",
+    "Auto (Current Month)",
+)
+
+fun resolveActiveSeason(mode: Int): Int {
+    if (mode in 0..4) return mode
+    return when (java.util.Calendar.getInstance().get(java.util.Calendar.MONTH)) {
+        java.util.Calendar.DECEMBER, java.util.Calendar.JANUARY, java.util.Calendar.FEBRUARY -> 1 // Winter
+        java.util.Calendar.MARCH, java.util.Calendar.APRIL, java.util.Calendar.MAY -> 2 // Spring
+        java.util.Calendar.JUNE, java.util.Calendar.JULY, java.util.Calendar.AUGUST -> 3 // Summer
+        else -> 4 // Autumn
+    }
+}
+
+data class RosterSnapshot(
+    val allModels: List<ChibiModelEntry> = emptyList(),
+    val activeModels: List<ChibiModelEntry> = emptyList(),
+    val voiceCount: Int = 0,
+) {
+    val activeCount: Int get() = activeModels.size
+    val activeSummary: String
+        get() = activeModels.joinToString(", ") { it.displayName }.ifBlank { "No active model" }
+}
+
 data class ChibiModelEntry(
     val id: String,
     val displayName: String,
@@ -78,10 +127,26 @@ data class ImportResult(
 object ChibiPrefs {
     private const val PREFS = "blueos_chibi_prefs"
     const val SAMPLE_ID = "__builtin_sample__"
+    const val MAX_ACTIVE_CHIBIS = 5
+
+    private val _rosterState = MutableStateFlow(RosterSnapshot())
+    val rosterState: StateFlow<RosterSnapshot> = _rosterState.asStateFlow()
+
+    fun refreshRoster(ctx: Context): RosterSnapshot {
+        val all = listModels(ctx)
+        val active = all.filter { it.enabled }.take(MAX_ACTIVE_CHIBIS)
+        val snap = RosterSnapshot(
+            allModels = all,
+            activeModels = active,
+            voiceCount = listVoices(ctx).size,
+        )
+        _rosterState.value = snap
+        return snap
+    }
 
     fun deviceBrandName(): String {
-        val raw = (Build.BRAND.takeIf { it.isNotBlank() } ?: Build.MANUFACTURER).trim()
-        if (raw.isEmpty()) return "Android"
+        val raw = (Build.MANUFACTURER.takeIf { it.isNotBlank() } ?: Build.BRAND).trim()
+        if (raw.isEmpty()) return "phone"
         return when (raw.lowercase()) {
             "oneplus" -> "OnePlus"
             "oppo" -> "OPPO"
@@ -101,6 +166,56 @@ object ChibiPrefs {
             "huawei" -> "HUAWEI"
             else -> raw.replaceFirstChar { it.uppercase() }
         }
+    }
+
+    fun applyAppIcon(ctx: Context, index: Int) {
+        val safeIdx = index.coerceIn(0, AppIconOptions.lastIndex)
+        val pm = ctx.applicationContext.packageManager
+        val pkg = ctx.packageName
+        AppIconOptions.forEachIndexed { i, opt ->
+            val state = if (i == safeIdx) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            try {
+                pm.setComponentEnabledSetting(
+                    ComponentName(pkg, opt.aliasClass),
+                    state,
+                    PackageManager.DONT_KILL_APP,
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun pinCustomIconShortcut(ctx: Context, uri: Uri): Boolean {
+        val sm = ctx.getSystemService(ShortcutManager::class.java) ?: return false
+        if (!sm.isRequestPinShortcutSupported) return false
+        val raw = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return false
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return false
+        var sample = 1
+        val maxDim = max(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxDim / sample > 512) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(
+            raw,
+            0,
+            raw.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return false
+        val launchIntent = Intent(Intent.ACTION_MAIN).apply {
+            setClassName(ctx.packageName, "com.rizqing.blueoschibi.MainActivity")
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val shortcut = ShortcutInfo.Builder(ctx, "ba_companion_custom_${System.currentTimeMillis()}")
+            .setShortLabel("BA Companion")
+            .setLongLabel("BA Companion")
+            .setIcon(Icon.createWithAdaptiveBitmap(bmp))
+            .setIntent(launchIntent)
+            .build()
+        return sm.requestPinShortcut(shortcut, null)
     }
 
     private fun prefs(ctx: Context): SharedPreferences =
@@ -152,6 +267,8 @@ object ChibiPrefs {
             touchLocked = p.getBoolean("touch_locked", false),
             keyboardLift = p.getBoolean("keyboard_lift", true),
             appearanceMode = p.getInt("appearance_mode", defaultAppearance).coerceIn(0, 2),
+            appIconIndex = p.getInt("app_icon_index", 0).coerceIn(0, AppIconOptions.lastIndex),
+            seasonMode = p.getInt("season_mode", 5).coerceIn(0, 5),
             monetEnabled = p.getBoolean("monet_enabled", defaultMonet),
             monetStyleIndex = p.getInt("monet_style_index", 0).coerceIn(0, 7),
             monetSpec2025 = p.getBoolean("monet_spec_2025", true),
@@ -187,6 +304,8 @@ object ChibiPrefs {
             .putBoolean("touch_locked", next.touchLocked)
             .putBoolean("keyboard_lift", next.keyboardLift)
             .putInt("appearance_mode", next.appearanceMode)
+            .putInt("app_icon_index", next.appIconIndex)
+            .putInt("season_mode", next.seasonMode)
             .putBoolean("monet_enabled", next.monetEnabled)
             .putInt("monet_style_index", next.monetStyleIndex)
             .putBoolean("monet_spec_2025", next.monetSpec2025)
@@ -303,13 +422,21 @@ object ChibiPrefs {
     fun deleteModel(ctx: Context, id: String) {
         if (id == SAMPLE_ID) {
             update(ctx) { it.copy(useBuiltInSample = false) }
+            refreshRoster(ctx)
             return
         }
         File(chibiDir(ctx), id).delete()
         update(ctx) { it.copy(hiddenModels = it.hiddenModels - id) }
+        refreshRoster(ctx)
     }
 
-    fun toggleModel(ctx: Context, id: String, enabled: Boolean) {
+    fun toggleModel(ctx: Context, id: String, enabled: Boolean): Boolean {
+        if (enabled) {
+            val activeCount = listModels(ctx).count { it.enabled }
+            if (activeCount >= MAX_ACTIVE_CHIBIS) {
+                return false
+            }
+        }
         if (id == SAMPLE_ID) {
             update(ctx) { it.copy(useBuiltInSample = enabled) }
         } else {
@@ -318,6 +445,8 @@ object ChibiPrefs {
                 cfg.copy(hiddenModels = nextHidden)
             }
         }
+        refreshRoster(ctx)
+        return true
     }
 
     fun importFromUri(ctx: Context, uri: Uri): ImportResult {
