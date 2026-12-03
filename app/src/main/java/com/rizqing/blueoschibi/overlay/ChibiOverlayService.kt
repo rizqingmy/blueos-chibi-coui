@@ -100,9 +100,6 @@ class ChibiOverlayService : Service() {
     private lateinit var surfaceView: SurfaceView
     private lateinit var fxOverlay: ChibiFxView
     private var stageAttached = false
-    private var imeProbe: View? = null
-    private var imeGlobalListener: ViewTreeObserver.OnGlobalLayoutListener? = null
-    private var imeFullHeightPx = 0
 
     // Bounded overlay window rect (strictly < 70% of screen area to avoid ColorOS/OxygenOS warning)
     private var stageXPx = 0
@@ -115,7 +112,6 @@ class ChibiOverlayService : Service() {
     private var density = 3f
     private var screenWPx = 1080
     private var screenHPx = 2400
-    private var imeHeightDp = 0f
     private var safeTopDp = 32f
     private var safeBottomDp = 24f
     private var safeLeftDp = 0f
@@ -134,9 +130,6 @@ class ChibiOverlayService : Service() {
     private var screenOffPaused = false
     private var thermalThrottled = false
     private var thermalListener: Any? = null
-    private var a11yImeTopYDp = 0f
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var imeBridgeJob: Job? = null
     private var lastFrameNanos = 0L
     private var lastDrawNanos = 0L
     private var nextAutoTalk = 0L
@@ -310,16 +303,7 @@ class ChibiOverlayService : Service() {
             startForeground(NOTIF_ID, buildNotification())
         }
         attachStageOverlay()
-        attachImeProbe()
         registerSystemReactions()
-        imeBridgeJob = serviceScope.launch {
-            ImeStateBridge.keyboardTopYDp.collect { topYDp ->
-                a11yImeTopYDp = topYDp
-                val screenHDp = screenHPx / density
-                val kbDp = if (topYDp > 0f && topYDp < screenHDp - 80f) (screenHDp - topYDp) else 0f
-                updateImeHeight(kbDp)
-            }
-        }
         rebuildShelves()
         ChibiPrefs.registerListener(this, prefListener)
         applyForegroundVisibility()
@@ -347,7 +331,6 @@ class ChibiOverlayService : Service() {
                 ChibiPrefs.update(this) { it.copy(overlayEnabled = false) }
                 clearPets()
                 detachStageOverlay()
-                detachImeProbe()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 } else {
@@ -376,13 +359,6 @@ class ChibiOverlayService : Service() {
                 inAppForeground = false
                 applyForegroundVisibility()
             }
-            ACTION_IME_UPDATE -> {
-                val topDp = intent.getFloatExtra("kb_top_dp", 0f)
-                a11yImeTopYDp = topDp
-                val screenHDp = screenHPx / density
-                val kbDp = if (topDp > 0f && topDp < screenHDp - 80f) (screenHDp - topDp) else 0f
-                updateImeHeight(kbDp)
-            }
             ACTION_SOCIAL_APP -> {
                 val appName = intent.getStringExtra("app_name") ?: return START_STICKY
                 if (cfg.reactionsMaster && cfg.reactSocialMedia && !inAppForeground && !silentModeActive && stageAttached && pets.isNotEmpty()) {
@@ -401,8 +377,6 @@ class ChibiOverlayService : Service() {
     override fun onDestroy() {
         destroyed = true
         running = false
-        imeBridgeJob?.cancel()
-        serviceScope.cancel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             (thermalListener as? PowerManager.OnThermalStatusChangedListener)?.let { tl ->
                 try {
@@ -421,7 +395,6 @@ class ChibiOverlayService : Service() {
         }
         clearPets()
         detachStageOverlay()
-        detachImeProbe()
         gl?.destroy()
         gl = null
         if (::audio.isInitialized) audio.release()
@@ -515,91 +488,6 @@ class ChibiOverlayService : Service() {
         }
     }
 
-    private fun attachImeProbe() {
-        val probe = View(this)
-        imeFullHeightPx = 0
-        @Suppress("DEPRECATION")
-        val lp = WindowManager.LayoutParams(
-            1,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.END or Gravity.TOP
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-            alpha = 1.0f
-        }
-        val checkProbeHeight = {
-            val h = probe.height
-            if (h > imeFullHeightPx) {
-                imeFullHeightPx = h
-            }
-            if (imeFullHeightPx > 0 && h > 0) {
-                val kbPx = max(0, imeFullHeightPx - h)
-                val kbDp = kbPx / density
-                updateImeHeight(if (kbDp > 150f) kbDp else 0f)
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            probe.setOnApplyWindowInsetsListener { _, insets ->
-                val status = insets.getInsets(WindowInsets.Type.statusBars())
-                val nav = insets.getInsets(WindowInsets.Type.navigationBars())
-                safeTopDp = max(24f, status.top / density)
-                safeBottomDp = max(16f, nav.bottom / density)
-                safeLeftDp = max(status.left, nav.left) / density
-                safeRightDp = max(status.right, nav.right) / density
-                insets
-            }
-        }
-        probe.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            checkProbeHeight()
-        }
-        val globalListener = ViewTreeObserver.OnGlobalLayoutListener {
-            checkProbeHeight()
-        }
-        probe.viewTreeObserver.addOnGlobalLayoutListener(globalListener)
-        imeGlobalListener = globalListener
-        try {
-            wm.addView(probe, lp)
-            imeProbe = probe
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed attaching IME probe", e)
-        }
-    }
-
-    private fun detachImeProbe() {
-        imeProbe?.let { p ->
-            imeGlobalListener?.let { l ->
-                try {
-                    if (p.viewTreeObserver.isAlive) p.viewTreeObserver.removeOnGlobalLayoutListener(l)
-                } catch (_: Exception) {
-                }
-            }
-            try {
-                wm.removeView(p)
-            } catch (_: Exception) {
-            }
-        }
-        imeGlobalListener = null
-        imeProbe = null
-    }
-
-    private fun updateImeHeight(newImeDp: Float) {
-        val clamped = if (newImeDp > 40f) newImeDp else 0f
-        if (abs(clamped - imeHeightDp) < 4f) return
-        val wasOpen = imeHeightDp > 40f
-        val nowOpen = clamped > 40f
-        imeHeightDp = clamped
-        rebuildShelves()
-        for (i in 0 until pets.size) {
-            pets[i].onKeyboardChanged(wasOpen, nowOpen)
-        }
-        wake()
-    }
-
     private fun minSafeTopY(): Float {
         // Factor in status bar + chibi height + speech bubble clearance
         return safeTopDp + cfg.sizeDp + 54f
@@ -610,16 +498,8 @@ class ChibiOverlayService : Service() {
         val screenHDp = screenHPx / density
         val leftEdge = safeLeftDp + 16f
         val rightEdge = max(leftEdge + 80f, screenWDp - safeRightDp - 16f)
-        val effectiveIme = when {
-            a11yImeTopYDp > 0f -> max(0f, screenHDp - a11yImeTopYDp)
-            imeHeightDp > 40f -> imeHeightDp
-            cfg.keyboardLift && cfg.keyboardOffsetDp > 0 -> cfg.keyboardOffsetDp.toFloat()
-            else -> 0f
-        }
-        val kbOffset = if (cfg.keyboardLift && effectiveIme > 40f) effectiveIme + 12f else 0f
         val safeMarginBottom = max(safeBottomDp + 24f, cfg.bottomSafeMarginDp.toFloat())
-        val baseFloor = screenHDp - safeMarginBottom
-        val activeFloor = min(baseFloor, screenHDp - kbOffset).coerceAtLeast(minSafeTopY())
+        val activeFloor = (screenHDp - safeMarginBottom).coerceAtLeast(minSafeTopY())
 
         shelves.clear()
         groundShelf = Shelf(leftEdge, rightEdge, activeFloor, ground = true)
@@ -1518,16 +1398,6 @@ class ChibiOverlayService : Service() {
             val minY = minSafeTopY()
             val maxY = groundShelf.top
 
-            // Strictly clamp chibi above active keyboard even during walk/drop/hop
-            if (cfg.keyboardLift && (a11yImeTopYDp > 0f || imeHeightDp > 40f) && petY > maxY) {
-                petY = maxY
-                if (state == DROP) {
-                    vy = 0f
-                    idle(now, 1500L)
-                }
-                syncTouchPosition()
-            }
-
             when (state) {
                 HELD -> {
                     petX = petX.coerceIn(minX, maxX)
@@ -1865,7 +1735,6 @@ class ChibiOverlayService : Service() {
         private const val ACTION_TOGGLE_LOCK = "com.rizqing.blueoschibi.LOCK_OVERLAY"
         private const val ACTION_APP_FOREGROUND = "com.rizqing.blueoschibi.APP_FOREGROUND"
         private const val ACTION_APP_BACKGROUND = "com.rizqing.blueoschibi.APP_BACKGROUND"
-        const val ACTION_IME_UPDATE = "com.rizqing.blueoschibi.IME_UPDATE"
         const val ACTION_SOCIAL_APP = "com.rizqing.blueoschibi.SOCIAL_APP"
 
         private const val IDLE = 0

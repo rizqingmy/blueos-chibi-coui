@@ -109,7 +109,6 @@ import com.rizqing.blueoschibi.data.RenderQualityLabels
 import com.rizqing.blueoschibi.data.RepoHelper
 import com.rizqing.blueoschibi.data.SeasonModeLabels
 import com.rizqing.blueoschibi.overlay.ChibiOverlayService
-import com.rizqing.blueoschibi.overlay.ImeStateBridge
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.COUIScrollBehavior
 import io.github.suqi8.coui.kmp.basic.Card
@@ -1252,7 +1251,6 @@ private fun SettingsTab(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var hasImeA11y by remember { mutableStateOf(ImeStateBridge.isEnabled(context)) }
     var ignoringBattery by remember {
         val pm = context.getSystemService(PowerManager::class.java)
         mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
@@ -1261,7 +1259,6 @@ private fun SettingsTab(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPerm = Settings.canDrawOverlays(context)
-                hasImeA11y = ImeStateBridge.isEnabled(context)
                 val pm = context.getSystemService(PowerManager::class.java)
                 ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
             }
@@ -1342,42 +1339,6 @@ private fun SettingsTab(
                             }
                         },
                     )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.keyboardLift,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(keyboardLift = v) } },
-                        title = "Lift Above Keyboard",
-                        summary = "Move chibis above keyboard while typing",
-                    )
-                }
-                if (config.keyboardLift) {
-                    item {
-                        ArrowPreference(
-                            title = "Keyboard Detector Service",
-                            summary = if (hasImeA11y) {
-                                "Enabled • Reliably detects keyboard in WhatsApp & other apps"
-                            } else {
-                                "Tap to Enable in Accessibility Settings"
-                            },
-                            onClick = {
-                                try {
-                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                } catch (_: Exception) {
-                                }
-                            },
-                        )
-                    }
-                    item {
-                        SliderPreference(
-                            value = config.keyboardOffsetDp.toFloat(),
-                            onValueChange = { v -> onUpdateConfig { it.copy(keyboardOffsetDp = v.roundToInt()) } },
-                            title = "Manual Keyboard Height Fallback",
-                            summary = if (config.keyboardOffsetDp == 0) "Auto-detect only (0 dp)" else "Fallback lift: ${config.keyboardOffsetDp} dp",
-                            valueText = if (config.keyboardOffsetDp == 0) "Auto" else "${config.keyboardOffsetDp} dp",
-                            valueRange = 0f..340f,
-                        )
-                    }
                 }
                 item {
                     SliderPreference(
