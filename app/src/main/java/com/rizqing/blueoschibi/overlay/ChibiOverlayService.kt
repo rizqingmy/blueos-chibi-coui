@@ -647,9 +647,11 @@ class ChibiOverlayService : Service() {
         }
 
         val thresholdPx = (120f * density).toInt()
+        probe.fitsSystemWindows = true
         ViewCompat.setOnApplyWindowInsetsListener(probe) { v, insets ->
+            val curScreenH = resources.displayMetrics.heightPixels
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val layoutDiff = if (v.height in 1 until screenHPx) (screenHPx - v.height) else 0
+            val layoutDiff = if (v.height in 1 until curScreenH) (curScreenH - v.height) else 0
             val detected = maxOf(
                 if (imeBottom > thresholdPx) imeBottom else 0,
                 if (layoutDiff > thresholdPx) layoutDiff else 0,
@@ -662,16 +664,17 @@ class ChibiOverlayService : Service() {
             insets
         }
         probe.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val curScreenH = resources.displayMetrics.heightPixels
             val rootInsets = ViewCompat.getRootWindowInsets(v)
             val imeBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-            val layoutDiff = if (v.height in 1 until screenHPx) (screenHPx - v.height) else 0
+            val layoutDiff = if (v.height in 1 until curScreenH) (curScreenH - v.height) else 0
             val detected = maxOf(
                 if (imeBottom > thresholdPx) imeBottom else 0,
                 if (layoutDiff > thresholdPx) layoutDiff else 0,
             )
             if (detected != lastLoggedInsetProbePx) {
                 lastLoggedInsetProbePx = detected
-                AppLogger.i("IME", "InsetProbe detected imeHeight=$detected (layoutChange h=${v.height}, screenH=$screenHPx)")
+                AppLogger.i("IME", "InsetProbe detected imeHeight=$detected (layoutChange h=${v.height}, screenH=$curScreenH)")
             }
             ImeStateBridge.updateInsetProbeHeight(detected)
         }
@@ -1418,10 +1421,13 @@ class ChibiOverlayService : Service() {
             view.isShadowingEnabled = false
             view.dithering = com.google.android.filament.View.Dithering.NONE
             view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
-                enabled = lowPower || thermalThrottled
+                enabled = true
                 if (lowPower || thermalThrottled) {
-                    minScale = 0.60f
-                    maxScale = 0.60f
+                    minScale = 0.55f
+                    maxScale = 0.55f
+                } else {
+                    minScale = 0.70f
+                    maxScale = 0.70f
                 }
             }
             if (msaaEnabled) {
