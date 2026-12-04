@@ -76,6 +76,17 @@ data class ChibiConfig(
     val hiddenModels: Set<String> = emptySet(),
     val lastOtaCheckMs: Long = 0L,
     val dismissedOtaTag: String = "",
+    val detectionBackend: String = "ACCESSIBILITY", // ACCESSIBILITY | SHIZUKU | ROOT | NONE
+    val profileBgPath: String = "",
+    val profileBgVersion: Long = 0L,
+    val gyroShakeEnabled: Boolean = true,
+    val profileGyroTiltEnabled: Boolean = true,
+    val customBatteryAlertEnabled: Boolean = true,
+    val customBatteryAlertPct: Int = 80,
+    val reactRecording: Boolean = true,
+    val reactTimer: Boolean = true,
+    val reactLiveActivities: Boolean = true,
+    val graphicsBackend: Int = 0, // 0=Auto (Vulkan Preferred), 1=Vulkan, 2=OpenGL ES
 )
 
 data class GridPreset(val label: String, val cols: Int, val rows: Int, val enabled: Boolean)
@@ -93,6 +104,12 @@ val RenderQualityLabels = listOf(
     "Eco (Low-End / Coolest)",
     "Balanced (Smooth & Cool)",
     "High (4× MSAA)",
+)
+
+val GraphicsBackendLabels = listOf(
+    "Auto (OpenGL ES)",
+    "Vulkan (Experimental)",
+    "OpenGL ES",
 )
 
 data class AppIconOption(val label: String, val aliasClass: String)
@@ -213,6 +230,22 @@ object ChibiPrefs {
         }
     }
 
+    fun pinCustomIconShortcutBitmap(ctx: Context, bmp: Bitmap): Boolean {
+        val sm = ctx.getSystemService(ShortcutManager::class.java) ?: return false
+        if (!sm.isRequestPinShortcutSupported) return false
+        val launchIntent = Intent(Intent.ACTION_MAIN).apply {
+            setClassName(ctx.packageName, "com.rizqing.blueoschibi.MainActivity")
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val shortcut = ShortcutInfo.Builder(ctx, "ba_companion_custom_${System.currentTimeMillis()}")
+            .setShortLabel("BA Companion")
+            .setLongLabel("BA Companion")
+            .setIcon(Icon.createWithAdaptiveBitmap(bmp))
+            .setIntent(launchIntent)
+            .build()
+        return sm.requestPinShortcut(shortcut, null)
+    }
+
     fun pinCustomIconShortcut(ctx: Context, uri: Uri): Boolean {
         val sm = ctx.getSystemService(ShortcutManager::class.java) ?: return false
         if (!sm.isRequestPinShortcutSupported) return false
@@ -260,6 +293,9 @@ object ChibiPrefs {
     fun avatarFile(ctx: Context): File =
         File(ctx.applicationContext.filesDir, "profile_avatar.jpg")
 
+    fun profileBgFile(ctx: Context): File =
+        File(ctx.applicationContext.filesDir, "profile_bg.jpg")
+
     fun load(ctx: Context): ChibiConfig {
         val p = prefs(ctx)
         val hidden = p.getStringSet("hidden_models", emptySet())?.toSet() ?: emptySet()
@@ -276,6 +312,8 @@ object ChibiPrefs {
         val introIconExists = savedIntroIcon.isNotEmpty() && File(savedIntroIcon).isFile
         val savedAvatar = p.getString("profile_avatar_path", "") ?: ""
         val avatarExists = savedAvatar.isNotEmpty() && File(savedAvatar).isFile
+        val savedProfileBg = p.getString("profile_bg_path", "") ?: ""
+        val profileBgExists = savedProfileBg.isNotEmpty() && File(savedProfileBg).isFile
         var profileId = p.getString("profile_id", "") ?: ""
         if (profileId.isBlank()) {
             val hex = ((System.currentTimeMillis() xor android.os.Process.myPid().toLong()) and 0xFFFFFFL)
@@ -339,6 +377,17 @@ object ChibiPrefs {
             hiddenModels = hidden,
             lastOtaCheckMs = p.getLong("last_ota_check_ms", 0L),
             dismissedOtaTag = p.getString("dismissed_ota_tag", "") ?: "",
+            detectionBackend = p.getString("detection_backend", "ACCESSIBILITY") ?: "ACCESSIBILITY",
+            profileBgPath = if (profileBgExists) savedProfileBg else "",
+            profileBgVersion = p.getLong("profile_bg_version", 0L),
+            gyroShakeEnabled = p.getBoolean("gyro_shake_enabled", true),
+            profileGyroTiltEnabled = p.getBoolean("profile_gyro_tilt_enabled", true),
+            customBatteryAlertEnabled = p.getBoolean("custom_battery_alert_enabled", true),
+            customBatteryAlertPct = p.getInt("custom_battery_alert_pct", 80).coerceIn(50, 95),
+            reactRecording = p.getBoolean("react_recording", true),
+            reactTimer = p.getBoolean("react_timer", true),
+            reactLiveActivities = p.getBoolean("react_live_activities", true),
+            graphicsBackend = p.getInt("graphics_backend", 0).coerceIn(0, 2),
         )
     }
 
@@ -400,6 +449,17 @@ object ChibiPrefs {
             .putStringSet("hidden_models", next.hiddenModels)
             .putLong("last_ota_check_ms", next.lastOtaCheckMs)
             .putString("dismissed_ota_tag", next.dismissedOtaTag)
+            .putString("detection_backend", next.detectionBackend)
+            .putString("profile_bg_path", next.profileBgPath)
+            .putLong("profile_bg_version", next.profileBgVersion)
+            .putBoolean("gyro_shake_enabled", next.gyroShakeEnabled)
+            .putBoolean("profile_gyro_tilt_enabled", next.profileGyroTiltEnabled)
+            .putBoolean("custom_battery_alert_enabled", next.customBatteryAlertEnabled)
+            .putInt("custom_battery_alert_pct", next.customBatteryAlertPct.coerceIn(50, 95))
+            .putBoolean("react_recording", next.reactRecording)
+            .putBoolean("react_timer", next.reactTimer)
+            .putBoolean("react_live_activities", next.reactLiveActivities)
+            .putInt("graphics_backend", next.graphicsBackend.coerceIn(0, 2))
             .apply()
         return next
     }
@@ -429,6 +489,56 @@ object ChibiPrefs {
         }
         bmp.recycle()
         return true
+    }
+
+    private fun saveBitmapFile(bmp: Bitmap, out: File): Boolean {
+        return try {
+            out.outputStream().use { fos ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun saveAboutBannerBitmap(ctx: Context, bmp: Bitmap): ChibiConfig? {
+        val out = bannerFile(ctx)
+        if (!saveBitmapFile(bmp, out)) return null
+        return update(ctx) {
+            it.copy(aboutBannerPath = out.absolutePath, aboutBannerVersion = System.currentTimeMillis())
+        }
+    }
+
+    fun saveIntroIconBitmap(ctx: Context, bmp: Bitmap): ChibiConfig? {
+        val out = introIconFile(ctx)
+        if (!saveBitmapFile(bmp, out)) return null
+        return update(ctx) {
+            it.copy(introIconPath = out.absolutePath, introIconVersion = System.currentTimeMillis())
+        }
+    }
+
+    fun saveProfileAvatarBitmap(ctx: Context, bmp: Bitmap): ChibiConfig? {
+        val out = avatarFile(ctx)
+        if (!saveBitmapFile(bmp, out)) return null
+        return update(ctx) {
+            it.copy(profileAvatarPath = out.absolutePath, profileAvatarVersion = System.currentTimeMillis())
+        }
+    }
+
+    fun saveProfileBgBitmap(ctx: Context, bmp: Bitmap): ChibiConfig? {
+        val out = profileBgFile(ctx)
+        if (!saveBitmapFile(bmp, out)) return null
+        return update(ctx) {
+            it.copy(profileBgPath = out.absolutePath, profileBgVersion = System.currentTimeMillis())
+        }
+    }
+
+    fun clearProfileBg(ctx: Context): ChibiConfig {
+        profileBgFile(ctx).delete()
+        return update(ctx) {
+            it.copy(profileBgPath = "", profileBgVersion = System.currentTimeMillis())
+        }
     }
 
     fun saveAboutBanner(ctx: Context, uri: Uri): ChibiConfig? {

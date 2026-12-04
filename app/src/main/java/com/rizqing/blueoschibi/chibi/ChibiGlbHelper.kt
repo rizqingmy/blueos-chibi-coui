@@ -4,6 +4,7 @@ import android.opengl.Matrix
 import android.util.Log
 import com.google.android.filament.Box
 import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
 import com.google.android.filament.gltfio.FilamentAsset
 import org.json.JSONArray
 import org.json.JSONObject
@@ -93,6 +94,16 @@ object ChibiGlbHelper {
         val height: Float,
     )
 
+    private data class MeshBox(
+        val minX: Float,
+        val maxX: Float,
+        val minY: Float,
+        val maxY: Float,
+        val minZ: Float,
+        val maxZ: Float,
+        val extent: Float,
+    )
+
     private fun measurePosedBounds(engine: Engine, asset: FilamentAsset, headEntity: Int): PosedBounds {
         val rm = engine.renderableManager
         val tm = engine.transformManager
@@ -100,25 +111,19 @@ object ChibiGlbHelper {
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         if (rootInst != 0) tm.setTransform(rootInst, identity)
 
-        var minX = Float.POSITIVE_INFINITY
-        var minY = Float.POSITIVE_INFINITY
-        var minZ = Float.POSITIVE_INFINITY
-        var maxX = Float.NEGATIVE_INFINITY
-        var maxY = Float.NEGATIVE_INFINITY
-        var maxZ = Float.NEGATIVE_INFINITY
         val world = FloatArray(16)
         val localBox = Box()
-        var found = false
-
-        // Measure body/face/hair/clothes meshes (skip detached auxiliary props if core body meshes exist)
         val entities = asset.entities
         val coreEntities = entities.filter { e ->
             if (!rm.hasComponent(e) || !tm.hasComponent(e)) return@filter false
             val n = asset.getName(e)?.lowercase().orEmpty()
-            !n.contains("prop") && !n.contains("weapon") && !n.contains("shadow") && !n.contains("mouth_")
+            !n.contains("prop") && !n.contains("weapon") && !n.contains("shadow") &&
+                !n.contains("mouth_") && !n.contains("vehicle") && !n.contains("drone") &&
+                !n.contains("heli") && !n.contains("vfx") && !n.contains("effect") && !n.contains("aura")
         }
         val targets = if (coreEntities.isNotEmpty()) coreEntities else entities.toList()
 
+        val meshBoxes = ArrayList<MeshBox>(targets.size)
         for (e in targets) {
             if (!rm.hasComponent(e) || !tm.hasComponent(e)) continue
             rm.getAxisAlignedBoundingBox(rm.getInstance(e), localBox)
@@ -131,7 +136,12 @@ object ChibiGlbHelper {
             val hz = localBox.halfExtent[2]
             if (hx <= 0f && hy <= 0f && hz <= 0f) continue
 
-            // Transform all 8 AABB corners by world transform
+            var bMinX = Float.POSITIVE_INFINITY
+            var bMinY = Float.POSITIVE_INFINITY
+            var bMinZ = Float.POSITIVE_INFINITY
+            var bMaxX = Float.NEGATIVE_INFINITY
+            var bMaxY = Float.NEGATIVE_INFINITY
+            var bMaxZ = Float.NEGATIVE_INFINITY
             for (sx in -1..1 step 2) {
                 for (sy in -1..1 step 2) {
                     for (sz in -1..1 step 2) {
@@ -141,19 +151,46 @@ object ChibiGlbHelper {
                         val wx = world[0] * lx + world[4] * ly + world[8] * lz + world[12]
                         val wy = world[1] * lx + world[5] * ly + world[9] * lz + world[13]
                         val wz = world[2] * lx + world[6] * ly + world[10] * lz + world[14]
-                        minX = min(minX, wx)
-                        minY = min(minY, wy)
-                        minZ = min(minZ, wz)
-                        maxX = max(maxX, wx)
-                        maxY = max(maxY, wy)
-                        maxZ = max(maxZ, wz)
+                        bMinX = min(bMinX, wx)
+                        bMinY = min(bMinY, wy)
+                        bMinZ = min(bMinZ, wz)
+                        bMaxX = max(bMaxX, wx)
+                        bMaxY = max(bMaxY, wy)
+                        bMaxZ = max(bMaxZ, wz)
                     }
                 }
             }
-            found = true
+            val extent = maxOf(bMaxX - bMinX, bMaxY - bMinY, bMaxZ - bMinZ)
+            if (extent > 0.001f) {
+                meshBoxes += MeshBox(bMinX, bMaxX, bMinY, bMaxY, bMinZ, bMaxZ, extent)
+            }
         }
 
-        if (!found) {
+        // Filter out outlier props/vehicles whose bounding extent exceeds 3x the median mesh extent
+        val filteredBoxes = if (meshBoxes.size >= 2) {
+            val sortedExtents = meshBoxes.map { it.extent }.sorted()
+            val medianExtent = sortedExtents[sortedExtents.size / 2].coerceAtLeast(0.01f)
+            meshBoxes.filter { it.extent <= medianExtent * 3f }.ifEmpty { meshBoxes }
+        } else {
+            meshBoxes
+        }
+
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        for (mb in filteredBoxes) {
+            minX = min(minX, mb.minX)
+            minY = min(minY, mb.minY)
+            minZ = min(minZ, mb.minZ)
+            maxX = max(maxX, mb.maxX)
+            maxY = max(maxY, mb.maxY)
+            maxZ = max(maxZ, mb.maxZ)
+        }
+
+        if (filteredBoxes.isEmpty()) {
             val ab = asset.boundingBox
             minX = ab.center[0] - ab.halfExtent[0]
             maxX = ab.center[0] + ab.halfExtent[0]
@@ -245,9 +282,17 @@ object ChibiGlbHelper {
 
         private fun has(i: Int) = i in names.indices
         fun duration(i: Int): Float = if (!has(i)) 1f else animator.getAnimationDuration(i).coerceAtLeast(0.05f)
-        fun normalizedScale(sizeDp: Float): Float = (sizeDp / bounds.height.coerceAtLeast(0.25f)).coerceIn(1f, 360f)
+
+        // Snap unit scale to standard Blue Archive GLB ranges (meters ~0.8-2.0 vs cm ~80-200)
+        private val snappedHeight: Float
+        private val isCentimeterModel: Boolean
+        fun normalizedScale(sizeDp: Float): Float {
+            val baseRef = if (isCentimeterModel) sizeDp / 100f else sizeDp
+            return (sizeDp / snappedHeight).coerceIn(baseRef * 0.30f, baseRef * 1.80f)
+        }
 
         private val tm = engine.transformManager
+        private val wrapper: Int = EntityManager.get().create()
         private val head = asset.getFirstEntityByName("Bip001 Head").let { if (it != 0) it else asset.getFirstEntityByName("Head") }
         private val neck = asset.getFirstEntityByName("Bip001 Neck")
         private val rootBone = asset.getFirstEntityByName("Bip001").let { if (it != 0) it else asset.getFirstEntityByName("ChibiRoot") }
@@ -269,6 +314,16 @@ object ChibiGlbHelper {
                 animator.updateBoneMatrices()
             }
             bounds = measurePosedBounds(engine, asset, head)
+            isCentimeterModel = bounds.height >= 25f
+            snappedHeight = if (isCentimeterModel) {
+                bounds.height.coerceIn(80f, 200f)
+            } else {
+                bounds.height.coerceIn(0.6f, 2.2f)
+            }
+            tm.create(wrapper)
+            if (tm.hasComponent(asset.root)) {
+                tm.setParent(tm.getInstance(asset.root), tm.getInstance(wrapper))
+            }
             if (rootBone != 0 && tm.hasComponent(rootBone)) {
                 tm.getTransform(tm.getInstance(rootBone), tmp)
                 baseRootX = tmp[12]
@@ -307,20 +362,32 @@ object ChibiGlbHelper {
             if (has(clip)) animator.applyAnimation(clip, t)
             if (has(prev) && prev != clip && fade < 1f) animator.applyCrossFade(prev, prevT, fade)
 
-            // Guard against animations drifting root bone far away from stage origin
+            // Guard against animations drifting root bone far away or spiking scale 50x mid-clip
             if (rootBone != 0 && tm.hasComponent(rootBone)) {
                 val ri = tm.getInstance(rootBone)
                 tm.getTransform(ri, tmp)
-                val maxDrift = bounds.height * 0.45f
+                val maxDrift = snappedHeight * 0.45f
                 val dx = tmp[12] - baseRootX
                 val dy = tmp[13] - baseRootY
                 val dz = tmp[14] - baseRootZ
+                var changed = false
                 if (abs(dx) > maxDrift || abs(dy) > maxDrift || abs(dz) > maxDrift) {
                     tmp[12] = baseRootX + dx.coerceIn(-maxDrift, maxDrift)
                     tmp[13] = baseRootY + dy.coerceIn(-maxDrift, maxDrift)
                     tmp[14] = baseRootZ + dz.coerceIn(-maxDrift, maxDrift)
-                    tm.setTransform(ri, tmp)
+                    changed = true
                 }
+                val sx = kotlin.math.sqrt(tmp[0] * tmp[0] + tmp[1] * tmp[1] + tmp[2] * tmp[2])
+                if (sx.isFinite() && (sx > 2.2f || (sx in 0.0001f..0.3f))) {
+                    val targetS = sx.coerceIn(0.45f, 1.85f) / sx
+                    for (col in 0..2) {
+                        tmp[col * 4] *= targetS
+                        tmp[col * 4 + 1] *= targetS
+                        tmp[col * 4 + 2] *= targetS
+                    }
+                    changed = true
+                }
+                if (changed) tm.setTransform(ri, tmp)
             }
 
             if (abs(pitch) > 0.002f || abs(roll) > 0.002f) {
@@ -330,15 +397,19 @@ object ChibiGlbHelper {
             }
             animator.updateBoneMatrices()
 
-            val safeHeight = bounds.height.coerceAtLeast(0.25f)
-            val k = (sizeDp / safeHeight).coerceIn(1f, 360f)
+            val k = normalizedScale(sizeDp)
             Matrix.setIdentityM(m, 0)
             Matrix.translateM(m, 0, px, py, pz)
             Matrix.rotateM(m, 0, Math.toDegrees(tilt.toDouble()).toFloat(), 1f, 0f, 0f)
             Matrix.rotateM(m, 0, Math.toDegrees(turn.toDouble()).toFloat(), 0f, 1f, 0f)
             Matrix.scaleM(m, 0, k * (1 + squash * 0.5f), k * (1 - squash), k * (1 + squash * 0.5f))
             Matrix.translateM(m, 0, -bounds.centerX, -bounds.minY, -bounds.centerZ)
-            tm.setTransform(tm.getInstance(asset.root), m)
+            tm.setTransform(tm.getInstance(wrapper), m)
+        }
+
+        fun destroyWrapper() {
+            if (tm.hasComponent(wrapper)) tm.destroy(wrapper)
+            EntityManager.get().destroy(wrapper)
         }
 
         private fun bend(e: Int, pitch: Float, roll: Float, keep: FloatArray) {

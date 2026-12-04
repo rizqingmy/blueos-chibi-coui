@@ -10,8 +10,18 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,14 +43,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -55,6 +72,7 @@ import com.rizqing.blueoschibi.R
 import com.rizqing.blueoschibi.data.ChibiConfig
 import com.rizqing.blueoschibi.data.ChibiPrefs
 import com.rizqing.blueoschibi.data.ChibiStrings
+import com.rizqing.blueoschibi.overlay.ImeStateBridge
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -416,40 +434,79 @@ fun OnboardingScreen(
                                 }
                             },
                         )
+
+                        // Accessibility Setup & Restricted Settings Helper
+                        val a11yGranted = remember(hasOverlay, hasBattery) { ImeStateBridge.isEnabled(context) }
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            insideMargin = PaddingValues(16.dp),
+                        ) {
+                            Text(
+                                text = if (bm) "Pengesanan Papan Kekunci & Media Sosial (Kebolehcapaian)" else "Keyboard Jump & Social Reminders (Accessibility)",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = COUITheme.colorScheme.labelPrimary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (bm) {
+                                    "Pilihan tanpa root: Aktifkan Kebolehcapaian untuk lompatan papan kekunci & peringatan media sosial.\nTersekat pada 'Tetapan Terhad'? Info Aplikasi → Menu 3 titik (⋮) → Benarkan tetapan terhad → Kebolehcapaian → Aplikasi dimuat turun → BA Companion."
+                                } else {
+                                    "Optional (No Root): Enable Accessibility so chibis hop above the keyboard & react to social apps.\nStuck on 'Restricted setting'? App Info → 3-dot menu (⋮) → Allow restricted settings → Accessibility → Downloaded apps → BA Companion."
+                                },
+                                fontSize = 12.5.sp,
+                                color = COUITheme.colorScheme.labelSecondary,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(
+                                    text = if (bm) "Info Aplikasi" else "Open App Info",
+                                    onClick = {
+                                        try {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.parse("package:${context.packageName}"),
+                                                ),
+                                            )
+                                        } catch (_: Exception) {
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    text = if (a11yGranted) {
+                                        if (bm) "Aktif ✓" else "Active ✓"
+                                    } else {
+                                        if (bm) "Kebolehcapaian" else "Accessibility"
+                                    },
+                                    onClick = {
+                                        try {
+                                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                        } catch (_: Exception) {
+                                        }
+                                    },
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
 
                     else -> {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = if (bm) "Panduan Ringkas" else "Quick Tutorial",
+                            text = if (bm) "Panduan Interaktif" else "Interactive Tutorial",
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             color = COUITheme.colorScheme.labelPrimary,
                         )
-                        TutorialGuideCard(
-                            title = if (bm) "1. Muat Turun Watak Baharu" else "1. Download New Characters",
-                            body = if (bm) {
-                                "Buka tab Chibi → ketik Browse BlueArchiveModels (GitHub) → cari dan ketik mana-mana watak untuk muat turun → aktifkan suis (sehingga 5 aktif serentak), atau import fail .glb / .zip tempatan."
-                            } else {
-                                "Open the Chibis tab → tap Browse BlueArchiveModels (GitHub) → search and tap any character to download → toggle them ON (up to 5 active at once), or import local .glb / .zip files."
-                            },
-                        )
-                        TutorialGuideCard(
-                            title = if (bm) "2. Seret, Ketik & Usap Chibi" else "2. Drag, Tap & Headpat Chibis",
-                            body = if (bm) {
-                                "Ketik sekali untuk sapaan, ketik dua kali untuk menari, usap kepala untuk hati, atau pegang & seret ke mana-mana."
-                            } else {
-                                "Single-tap to say hi, double-tap to dance, stroke their head for hearts, or hold & drag them anywhere."
-                            },
-                        )
-                        TutorialGuideCard(
-                            title = if (bm) "3. Reaksi Sistem Automatik" else "3. Automatic System Reactions",
-                            body = if (bm) {
-                                "Chibi bertindak balas apabila anda mainkan muzik, aktifkan Mod Senyap, Mod Pesawat, cas bateri, sambung fon telinga, atau hidupkan lampu suluh!"
-                            } else {
-                                "Chibis react live to Music playback, Silent mode, Airplane mode, Charging & Low Battery, Headphones, Wi-Fi, and Flashlight!"
-                            },
-                        )
+                        AnimatedDragTapDemoCard(bm = bm)
+                        AnimatedDownloadGuideCard(bm = bm)
+                        AnimatedReactionsPreviewCard(bm = bm)
                         TutorialGuideCard(
                             title = if (bm) "4. Butang Hentikan Kecemasan" else "4. Stop Overlay Anytime",
                             body = if (bm) {
@@ -522,6 +579,188 @@ private fun TutorialGuideCard(title: String, body: String) {
         Text(
             text = body,
             fontSize = 13.sp,
+            color = COUITheme.colorScheme.labelSecondary,
+        )
+    }
+}
+
+@Composable
+private fun AnimatedDragTapDemoCard(bm: Boolean) {
+    val inf = rememberInfiniteTransition(label = "drag_tap_demo")
+    val hopY by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = -16f,
+        animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "hop",
+    )
+    val ripple by inf.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
+        label = "ripple",
+    )
+    val rippleAlpha by inf.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
+        label = "ripple_a",
+    )
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 76.dp, height = 104.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(COUITheme.colorScheme.secondaryContainer)
+                    .border(1.5.dp, COUITheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .scale(ripple)
+                        .alpha(rippleAlpha)
+                        .clip(CircleShape)
+                        .background(COUITheme.colorScheme.primary),
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.offset(y = hopY.dp),
+                ) {
+                    Text("Hi~ 💙", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = COUITheme.colorScheme.primary)
+                    Text("🐾", fontSize = 22.sp)
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (bm) "1. Seret, Ketik & Usap Chibi" else "1. Drag, Tap & Headpat",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = COUITheme.colorScheme.labelPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (bm) {
+                        "Ketik sekali untuk sapaan, dua kali untuk menari, usap kepala untuk hati, atau pegang & seret ke mana-mana."
+                    } else {
+                        "Single-tap to say hi, double-tap to dance, stroke their head for hearts, or hold & drag anywhere."
+                    },
+                    fontSize = 12.5.sp,
+                    color = COUITheme.colorScheme.labelSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedDownloadGuideCard(bm: Boolean) {
+    val inf = rememberInfiniteTransition(label = "dl_guide")
+    val stepFloat by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 4f,
+        animationSpec = infiniteRepeatable(tween(3200, easing = LinearEasing), RepeatMode.Restart),
+        label = "dl_step",
+    )
+    val activeStep = stepFloat.toInt().coerceIn(0, 3)
+    val steps = listOf("Chibis Tab", "BlueArchiveModels", "Download", "Toggle ON")
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Text(
+            text = if (bm) "2. Muat Turun Watak Baharu" else "2. Download New Characters",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = COUITheme.colorScheme.labelPrimary,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            steps.forEachIndexed { idx, label ->
+                val active = idx == activeStep
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (active) COUITheme.colorScheme.primary else COUITheme.colorScheme.secondaryContainer,
+                        )
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 9.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) Color.White else COUITheme.colorScheme.labelSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = if (bm) {
+                "Sehingga 5 watak aktif serentak, atau import fail .glb / .zip tempatan."
+            } else {
+                "Run up to 5 active chibis at once, or import your own local .glb / .zip files."
+            },
+            fontSize = 12.5.sp,
+            color = COUITheme.colorScheme.labelSecondary,
+        )
+    }
+}
+
+@Composable
+private fun AnimatedReactionsPreviewCard(bm: Boolean) {
+    val inf = rememberInfiniteTransition(label = "react_prev")
+    val pulse by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 4f,
+        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
+        label = "react_idx",
+    )
+    val active = pulse.toInt().coerceIn(0, 3)
+    val icons = listOf("♪" to "Music", "⚡" to "Charging", "🔇" to "Silent", "💫" to "Shake")
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Text(
+            text = if (bm) "3. Reaksi Sistem & Giroskop" else "3. Live System & Gyro Reactions",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = COUITheme.colorScheme.labelPrimary,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            icons.forEachIndexed { idx, (glyph, name) ->
+                val isFocused = idx == active
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = if (isFocused) 1.18f else 0.94f
+                        scaleY = if (isFocused) 1.18f else 0.94f
+                        alpha = if (isFocused) 1f else 0.6f
+                    },
+                ) {
+                    Text(glyph, fontSize = 22.sp)
+                    Text(name, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = COUITheme.colorScheme.labelSecondary)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = if (bm) {
+                "Bertindak balas pada muzik, pengecas, rakaman, pemasa, dan goncangan telefon!"
+            } else {
+                "Reacts live to music, charging targets, recording, timers, and phone shakes!"
+            },
+            fontSize = 12.5.sp,
             color = COUITheme.colorScheme.labelSecondary,
         )
     }

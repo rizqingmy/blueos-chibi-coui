@@ -210,14 +210,41 @@ object ChibiStrings {
                 "Landed safely, {name}!", "Back online and connected, {name}~ ✨", "Signal restored!", "Welcome back to the network, {name}~"
             )
             "charge_on" -> if (bm) listOf(
-                "Tenaga penuh! Terima kasih cas, {name}~ ⚡", "Bateri sedang dicas! Kuasa bertambah~ ⚡", "Yum~ elektrik sedap, {name}!", "Penuh semangat semula, {name}!"
+                "Yay, tengah cas! Tenaga penuh kejap lagi, {name}~ ⚡",
+                "Tenaga penuh! Terima kasih cas, {name}~ ⚡",
+                "Bateri sedang dicas! Kuasa bertambah~ ⚡",
+                "Yum~ elektrik sedap, {name}!",
+                "Penuh semangat semula, {name}!",
             ) else listOf(
-                "Powering up! Thanks for charging, {name}~ ⚡", "Energy boost! Feeling supercharged~ ⚡", "Plugged in and cozy, {name}!", "Recharging alongside you, {name}~"
+                "Powering up! Thanks for the juice, {name}~ ⚡",
+                "Energy boost! Feeling supercharged~ ⚡",
+                "Plugged in and cozy, {name}!",
+                "Recharging alongside you, {name}~",
+                "Zap zap! Charging started, {name}~ ⚡",
             )
             "charge_off" -> if (bm) listOf(
-                "Sudah cabut pengecas, {name}~", "Bateri sedia bergerak bersama {name}!", "Jom jalan-jalan, {name}!", "Caj dicabut, hati-hati bateri~"
+                "Sudah cabut pengecas, {name}~ 🔋",
+                "Bateri sedia bergerak bersama {name}!",
+                "Jom jalan-jalan, {name}~ 🔋",
+                "Caj dicabut, hati-hati bateri~",
+                "Mod mudah alih aktif, {name}!",
             ) else listOf(
-                "Unplugged and ready to roam, {name}~", "Battery ready for adventure, {name}!", "Moving around freely now!", "Cable unplugged, see ya~"
+                "Unplugged and ready to roam, {name}~ 🔋",
+                "Battery ready for adventure, {name}!",
+                "Moving around freely now~ 🔋",
+                "Cable unplugged, see ya~",
+                "Off the charger! Let's go, {name}~",
+            )
+            "battery_target" -> if (bm) listOf(
+                "Psst {name}, bateri dah sampai {percent}%! Boleh cabut charger dah ni~ 🔌",
+                "Sasaran {percent}% tercapai, {name}! Jaga kesihatan bateri ya~ 🔌",
+                "Eh {name}, dah {percent}%! Masa sesuai cabut pengecas~ ✨",
+                "Notis bateri {percent}% untuk {name}~ 🔌",
+            ) else listOf(
+                "Hey {name}, battery hit {percent}%! Time to unplug to keep it healthy~ 🔌",
+                "Target {percent}% reached, {name}! Unplugging keeps battery happy~ 🔌",
+                "Psst {name}, we're at {percent}%! Safe to unplug now~ ✨",
+                "Heads up {name}, battery reached {percent}%~ 🔌",
             )
             "battery_low" -> if (bm) listOf(
                 "Penatnya... bateri dah rendah, {name} 🪫", "Tolong cas telefon ni, {name}~", "Tenaga hampir habis... 🪫", "Rehat kejap ya {name}, bateri lemah..."
@@ -225,9 +252,17 @@ object ChibiStrings {
                 "Getting sleepy... battery is low, {name} 🪫", "Need a charger soon, {name}~", "Running on fumes... 🪫", "Low battery! Please plug in, {name}~"
             )
             "battery_full" -> if (bm) listOf(
-                "100% penuh! Jom beraksi, {name}~ ✨", "Bateri dah penuh sepenuhnya!", "Tenaga maksimum dicapai, {name}~ ⚡", "Siap sedia 100%, {name}!"
+                "100% penuh! Jom beraksi, {name}~ 💯",
+                "Bateri dah penuh sepenuhnya! ✨",
+                "Tenaga maksimum dicapai, {name}~ ⚡",
+                "Siap sedia 100%, {name}!",
+                "Penuh 100%! Boleh cabut pengecas sekarang, {name}~ ✨",
             ) else listOf(
-                "100% charged! Full power, {name}~ ✨", "Battery completely full!", "Maximum energy reached, {name}~ ⚡", "Ready at 100%, {name}!"
+                "100% charged! Full power, {name}~ 💯",
+                "Battery completely full! ✨",
+                "Maximum energy reached, {name}~ ⚡",
+                "Ready at 100%, {name}!",
+                "100% achieved! Unplug whenever you're ready, {name}~ ✨",
             )
             "audio_dev" -> if (bm) listOf(
                 "Fon telinga disambung! Sedia dengar, {name}~ 🎧", "Mod muzik peribadi aktif, {name} 🎧", "Audio jelas dan sedap didengar~", "Jom layan lagu, {name}!"
@@ -259,9 +294,87 @@ object ChibiStrings {
             ) else listOf(
                 "Light Mode! Bright and fresh, {name}~ ☀️", "Sunny screen vibes~ ☀️", "Crisp daytime look, {name}~"
             )
+            "rec_audio" -> if (bm) listOf(
+                "Shh... sedang merakam suara ya, {name}~ 🎙️",
+                "Mikrofon aktif! Saya senyap teman {name}~ 🎙️",
+                "Sedia dengar rakaman {name}!",
+                "Jangan risau, saya senyap sepanjang rakaman~ 🎙️",
+            ) else listOf(
+                "Shh... recording audio right now, {name}~ 🎙️",
+                "Mic is live! Staying quiet for you, {name}~ 🎙️",
+                "Listening quietly while you record, {name}!",
+                "Voice capture active—you've got this, {name}~ 🎙️",
+            )
+            "rec_screen" -> if (bm) listOf(
+                "Wah, rakaman skrin! Hai kamera~ 📹",
+                "Peace! Saya nak masuk video {name} juga~ 📹",
+                "Skrin sedang dirakam, jom bergaya {name}!",
+                "Aksi bermula! Saya lambai kat penonton {name}~ 📹",
+            ) else listOf(
+                "Ooh, screen recording! Say cheese, {name}~ 📹",
+                "Wait, am I on camera?! Waving for the stream~ 📹",
+                "Recording in progress—striking a pose, {name}!",
+                "Lights, camera, chibi action, {name}~ 📹",
+            )
+            "shake" -> if (bm) listOf(
+                "Waaah!! Peningnya kepala saya, {name}~ 😵",
+                "Gempa bumi ke ni, {name}?! 💫",
+                "Jangan goncang kuat sangat, {name}~ 💫",
+                "Whoaaa~ berpusing dunia saya! 😵",
+            ) else listOf(
+                "Whoa!! Everything's spinning, {name}~ 😵",
+                "Earthquake?! Hold on tight, {name}! 💫",
+                "Easy on the shake, {name}~ I'm getting dizzy! 💫",
+                "Waaah~ bouncy turbulence, {name}! 😵",
+            )
+            "timer_tick" -> if (bm) listOf(
+                "Teruskan fokus, {name}! Saya teman kat sini~ ⏰",
+                "Sikit lagi nak siap, semangat {name}! ✨",
+                "Masa berjalan lancar bersama {name}~ ⏰",
+                "Jangan mengalah ya, {name}! 💪",
+            ) else listOf(
+                "Keep going, {name}! Cheering you on~ ⏰",
+                "Making great progress, {name}! Stay locked in~ ✨",
+                "Right here beside you while the timer ticks, {name}~ ⏰",
+                "You've got this, {name}! Keep that focus!",
+            )
+            "stopwatch_run" -> if (bm) listOf(
+                "Stopwatch tengah jalan tu, semangat {name}~ ⏱️",
+                "Laju sikit, {name}! Masa tengah dikira~ ⏱️",
+                "Saya jadi penjaga masa {name} hari ni! ⏳",
+                "Fokus penuh, {name}! Teruskan momentum~ ⏱️",
+            ) else listOf(
+                "Stopwatch is running, {name}! Go go go~ ⏱️",
+                "Clock's ticking, {name}! Crush that pace~ ⏱️",
+                "Keeping time right beside you, {name}~ ⏳",
+                "Live timer active! Stay locked in, {name}~ ⏱️",
+            )
+            "timer_done" -> if (bm) listOf(
+                "Masa tamat!! Tahniah {name}~ 🎉",
+                "Ding dong! Pemasa dah selesai, {name}~ ⏰🎉",
+                "Hebatlah {name}, berjaya habiskan sesi ni! ✨",
+                "Rehat sekejap ya {name}, pemasa dah bunyi~ ⏰",
+            ) else listOf(
+                "Time's up!! Great job, {name}~ 🎉",
+                "Ding ding! Timer finished, {name}~ ⏰🎉",
+                "Session complete! Proud of you, {name}~ ✨",
+                "Timer done! Take a breather, {name}~ ⏰",
+            )
+            "alarm_ring" -> if (bm) listOf(
+                "Bangun / semak pemasa, {name}! Bunyi penggera tu~ ⏰",
+                "Penggera berbunyi! Jangan terlepas, {name}~ ⏰",
+                "Ding dong! Ada penggera sistem berbunyi, {name}!",
+                "Cepat tengok jam, {name}~ ⏰",
+            ) else listOf(
+                "Heads up, {name}! An alarm/timer is ringing~ ⏰",
+                "Wake up / check your timer, {name}~ ⏰",
+                "Alarm ringing! Don't miss it, {name}!",
+                "Beep beep! System alarm active, {name}~ ⏰",
+            )
             else -> listOf(appreciationLine(cfg))
         }
         return pickRandom("react_${kind}_$bm", pool, cfg.userName)
+            .replace("{percent}", cfg.customBatteryAlertPct.toString())
     }
 
     fun socialMediaLine(appName: String, cfg: ChibiConfig): String {

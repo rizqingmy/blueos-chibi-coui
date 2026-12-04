@@ -16,9 +16,16 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.media.AudioRecordingConfiguration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.BatteryManager
@@ -26,15 +33,19 @@ import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
+import android.content.pm.PackageManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
@@ -54,7 +65,6 @@ import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
 import com.google.android.filament.Viewport
-import com.google.android.filament.android.UiHelper
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
@@ -76,7 +86,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -116,6 +128,14 @@ class ChibiOverlayService : Service() {
     private var stageHPx = 400
 
     private val main = Handler(Looper.getMainLooper())
+    private val renderThread = HandlerThread("FilamentOverlayThread", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+    private val renderHandler = Handler(renderThread.looper)
+    @Volatile
+    private var renderChoreographer: Choreographer? = null
+    @Volatile
+    private var boostUntilMs = 0L
+    private var lastBoundsCheckMs = 0L
+    private var slowVulkanFrames = 0
     private val io = Executors.newSingleThreadExecutor()
     private var density = 3f
     private var screenWPx = 1080
@@ -148,12 +168,22 @@ class ChibiOverlayService : Service() {
     private var musicPlayingActive = false
     private var lastNightMask = -1
     private var batteryFullNotified = false
+    private var batteryTargetNotified = false
     private var netInitialized = false
     private var torchInitialized = false
+
+    private var lastRecReactAt = 0L
+    private var lastShakeAt = 0L
+    private var lastAlarmAt = 0L
 
     private var audioMgr: AudioManager? = null
     private var powerMgr: PowerManager? = null
     private var playbackCb: AudioManager.AudioPlaybackCallback? = null
+    private var recordingCb: AudioManager.AudioRecordingCallback? = null
+    private var displayMgr: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var sensorMgr: SensorManager? = null
+    private var shakeListener: SensorEventListener? = null
     private var connMgr: ConnectivityManager? = null
     private var netCb: ConnectivityManager.NetworkCallback? = null
     private var camMgr: CameraManager? = null
@@ -186,12 +216,14 @@ class ChibiOverlayService : Service() {
                     running = false
                     Choreographer.getInstance().removeFrameCallback(frame)
                     main.removeCallbacks(musicPollRun)
+                    unregisterShakeSensor()
                     return
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     screenOffPaused = false
                     main.removeCallbacks(musicPollRun)
                     main.postDelayed(musicPollRun, 1500L)
+                    registerShakeSensor()
                     wake()
                     return
                 }
@@ -220,11 +252,13 @@ class ChibiOverlayService : Service() {
                 }
                 Intent.ACTION_POWER_CONNECTED -> if (cfg.reactBattery) {
                     batteryFullNotified = false
-                    triggerSystemReaction("charge_on", ChibiFxView.EMOTE_HEART, hop = true)
+                    batteryTargetNotified = false
+                    triggerSystemReaction("charge_on", ChibiFxView.EMOTE_SPARK, hop = true)
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> if (cfg.reactBattery) {
                     batteryFullNotified = false
-                    triggerSystemReaction("charge_off", ChibiFxView.EMOTE_NOTE)
+                    batteryTargetNotified = false
+                    triggerSystemReaction("charge_off", ChibiFxView.EMOTE_BATTERY, hop = true)
                 }
                 Intent.ACTION_BATTERY_LOW -> if (cfg.reactBattery) {
                     triggerSystemReaction("battery_low", ChibiFxView.EMOTE_SWEAT)
@@ -233,6 +267,13 @@ class ChibiOverlayService : Service() {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
                     val pct = (level * 100) / scale
+                    val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+                    if (plugged && cfg.customBatteryAlertEnabled && pct in cfg.customBatteryAlertPct..99 && !batteryTargetNotified) {
+                        batteryTargetNotified = true
+                        triggerSystemReaction("battery_target", ChibiFxView.EMOTE_SPARK, hop = true)
+                    } else if (pct < cfg.customBatteryAlertPct - 2) {
+                        batteryTargetNotified = false
+                    }
                     if (pct >= 100 && !batteryFullNotified) {
                         batteryFullNotified = true
                         triggerSystemReaction("battery_full", ChibiFxView.EMOTE_HEART, hop = true)
@@ -258,17 +299,28 @@ class ChibiOverlayService : Service() {
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         main.post {
             if (!destroyed) {
+                val prevBackend = cfg.graphicsBackend
                 cfg = ChibiPrefs.load(this)
                 if (stageAttached) {
                     stageRoot.alpha = (cfg.characterOpacityPct / 100f).coerceIn(0.2f, 1f)
                 }
                 rebuildShelves()
-                gl?.applyQuality()
-                for (i in 0 until pets.size) {
-                    pets[i].applyConfig()
-                }
                 updateNotification()
-                reloadModels()
+                renderHandler.post {
+                    if (destroyed) return@post
+                    if (prevBackend != cfg.graphicsBackend) {
+                        loadedSig = ""
+                        clearPets()
+                        gl?.destroy()
+                        gl = null
+                    } else {
+                        gl?.applyQuality()
+                    }
+                    for (i in 0 until pets.size) {
+                        pets[i].applyConfig()
+                    }
+                    reloadModels()
+                }
             }
         }
     }
@@ -317,6 +369,9 @@ class ChibiOverlayService : Service() {
         attachStageOverlay()
         attachImeProbe()
         registerSystemReactions()
+        renderHandler.post {
+            renderChoreographer = Choreographer.getInstance()
+        }
         imeBridgeJob = serviceScope.launch {
             ImeStateBridge.keyboardHeightPx.collect { kbPx ->
                 onKeyboardHeightUpdated(kbPx)
@@ -360,14 +415,19 @@ class ChibiOverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PAT -> {
-                for (i in 0 until pets.size) pets[i].patBurst()
+                boostFps()
+                renderHandler.post {
+                    for (i in 0 until pets.size) pets[i].patBurst()
+                    wake()
+                }
                 audio.playPick(cfg.soundMode)
-                wake()
             }
             ACTION_TOGGLE_LOCK -> {
                 val updated = ChibiPrefs.update(this) { it.copy(touchLocked = !it.touchLocked) }
                 cfg = updated
-                for (i in 0 until pets.size) pets[i].applyConfig()
+                renderHandler.post {
+                    for (i in 0 until pets.size) pets[i].applyConfig()
+                }
                 updateNotification()
             }
             ACTION_APP_FOREGROUND -> {
@@ -389,6 +449,22 @@ class ChibiOverlayService : Service() {
                     wake()
                 }
             }
+            ACTION_LIVE_ACTIVITY -> {
+                val kind = intent.getStringExtra("kind") ?: return START_STICKY
+                if (cfg.reactionsMaster && !inAppForeground && !silentModeActive && stageAttached && pets.isNotEmpty()) {
+                    val emote = when (kind) {
+                        "stopwatch_run", "alarm_ring" -> ChibiFxView.EMOTE_ALARM
+                        "rec_audio" -> ChibiFxView.EMOTE_MIC
+                        "rec_screen" -> ChibiFxView.EMOTE_REC
+                        "torch_on" -> ChibiFxView.EMOTE_WOW
+                        "music_on" -> ChibiFxView.EMOTE_NOTE
+                        else -> ChibiFxView.EMOTE_HEART
+                    }
+                    val hop = kind == "alarm_ring" || kind == "torch_on"
+                    val dance = kind == "rec_screen" || kind == "music_on"
+                    triggerSystemReaction(kind, emote, hop = hop, dance = dance)
+                }
+            }
         }
         return START_STICKY
     }
@@ -408,17 +484,29 @@ class ChibiOverlayService : Service() {
         }
         thermalListener = null
         main.removeCallbacksAndMessages(null)
-        Choreographer.getInstance().removeFrameCallback(frame)
         unregisterSystemReactions()
         try {
             ChibiPrefs.unregisterListener(this, prefListener)
         } catch (_: Exception) {
         }
-        clearPets()
+        val destroyLatch = CountDownLatch(1)
+        renderHandler.post {
+            try {
+                renderChoreographer?.removeFrameCallback(frame)
+                clearPets()
+                gl?.destroy()
+                gl = null
+            } finally {
+                destroyLatch.countDown()
+            }
+        }
+        try {
+            destroyLatch.await(500, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        }
+        renderThread.quitSafely()
         detachStageOverlay()
         detachImeProbe()
-        gl?.destroy()
-        gl = null
         if (::audio.isInitialized) audio.release()
         io.shutdownNow()
         super.onDestroy()
@@ -442,7 +530,7 @@ class ChibiOverlayService : Service() {
         }
         if (inAppForeground) {
             running = false
-            Choreographer.getInstance().removeFrameCallback(frame)
+            renderHandler.post { renderChoreographer?.removeFrameCallback(frame) }
         } else {
             wake()
         }
@@ -453,6 +541,40 @@ class ChibiOverlayService : Service() {
             setZOrderOnTop(true)
             holder.setFormat(PixelFormat.TRANSLUCENT)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    val surface = holder.surface
+                    val w = width
+                    val h = height
+                    renderHandler.post {
+                        gl?.onSurfaceChanged(surface, w, h)
+                        wake()
+                    }
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    val surface = holder.surface
+                    renderHandler.post {
+                        gl?.onSurfaceChanged(surface, width, height)
+                        wake()
+                    }
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    val latch = CountDownLatch(1)
+                    renderHandler.post {
+                        try {
+                            gl?.onSurfaceDestroyed()
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                    try {
+                        latch.await(500, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+            })
         }
         fxOverlay = ChibiFxView(this)
         stageRoot = FrameLayout(this).apply {
@@ -472,9 +594,9 @@ class ChibiOverlayService : Service() {
             )
         }
         stageWPx = screenWPx.coerceAtLeast(320)
-        stageHPx = (screenHPx * 0.62f).toInt().coerceAtLeast(320)
+        stageHPx = screenHPx.coerceAtLeast(320)
         stageXPx = 0
-        stageYPx = (screenHPx - stageHPx).coerceAtLeast(0)
+        stageYPx = 0
 
         stageLp = WindowManager.LayoutParams(
             stageWPx,
@@ -573,6 +695,10 @@ class ChibiOverlayService : Service() {
         }
     }
 
+    private fun boostFps() {
+        boostUntilMs = SystemClock.uptimeMillis() + 2500L
+    }
+
     private fun onKeyboardHeightUpdated(newKbPx: Int) {
         val oldKbPx = currentKeyboardHeightPx
         if (oldKbPx == newKbPx) return
@@ -580,11 +706,14 @@ class ChibiOverlayService : Service() {
         rebuildShelves()
         val floorYPx = (groundShelf.top * density).toInt()
         AppLogger.i("IME", "Floor updated: kb=$newKbPx, floorY=$floorYPx, source=${ImeStateBridge.lastSource}")
-        for (i in 0 until pets.size) {
-            pets[i].onKeyboardChanged(oldKbPx, newKbPx)
+        boostFps()
+        renderHandler.post {
+            for (i in 0 until pets.size) {
+                pets[i].onKeyboardChanged(oldKbPx, newKbPx)
+            }
+            main.post { syncStageBounds() }
+            wake()
         }
-        syncStageBounds()
-        wake()
     }
 
     private fun detachStageOverlay() {
@@ -598,8 +727,8 @@ class ChibiOverlayService : Service() {
     }
 
     private fun minSafeTopY(): Float {
-        // Factor in status bar + chibi height + speech bubble clearance
-        return safeTopDp + cfg.sizeDp + 54f
+        // Status bar + chibi height + speech bubble clearance (stageYPx is 0 so keyboard lifts never clamp down)
+        return safeTopDp + cfg.sizeDp + 28f
     }
 
     private fun rebuildShelves() {
@@ -646,12 +775,12 @@ class ChibiOverlayService : Service() {
 
     private fun clearPets() {
         running = false
-        Choreographer.getInstance().removeFrameCallback(frame)
+        renderChoreographer?.removeFrameCallback(frame)
         for (i in 0 until pets.size) {
             pets[i].destroy()
         }
         pets.clear()
-        if (::fxOverlay.isInitialized) fxOverlay.clearAll()
+        if (::fxOverlay.isInitialized) main.post { fxOverlay.clearAll() }
     }
 
     private fun reloadModels() {
@@ -660,15 +789,19 @@ class ChibiOverlayService : Service() {
             .filter { it.enabled }
             .take(ChibiPrefs.MAX_ACTIVE_CHIBIS)
         val sig = entries.joinToString("|") { "${it.id}:${it.sizeBytes}:${it.file?.lastModified() ?: 0L}" } +
-            "|cel=${cfg.unlitCel}"
+            "|cel=${cfg.unlitCel}|gfx=${cfg.graphicsBackend}"
         if (sig == loadedSig) return
         loadedSig = sig
-        clearPets()
-        if (entries.isEmpty()) {
-            gl?.destroy()
-            gl = null
-            return
+        renderHandler.post {
+            if (destroyed) return@post
+            clearPets()
+            if (entries.isEmpty()) {
+                gl?.destroy()
+                gl = null
+                return@post
+            }
         }
+        if (entries.isEmpty()) return
         val total = entries.size
         io.execute {
             for ((idx, entry) in entries.withIndex()) {
@@ -680,7 +813,7 @@ class ChibiOverlayService : Service() {
                     Log.w(TAG, "Overlay failed reading ${entry.displayName}", t)
                     null
                 } ?: continue
-                main.post {
+                renderHandler.post {
                     if (destroyed || sig != loadedSig) return@post
                     val sharedGl = gl ?: SharedSceneGl().also { gl = it }
                     val model = sharedGl.loadModel(buf, entry.displayName) ?: return@post
@@ -688,22 +821,23 @@ class ChibiOverlayService : Service() {
                     val pet = OverlayPet(sharedGl, model, idx, total)
                     pet.setTouchVisible(!inAppForeground)
                     pets += pet
+                    boostFps()
                     wake()
                 }
             }
         }
     }
 
-    private fun lowPowerEffective(): Boolean =
-        cfg.lowPowerMode || (powerMgr?.isPowerSaveMode == true)
+    private fun lowPowerEffective(): Boolean = cfg.lowPowerMode
 
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(nanos: Long) {
-            if (!running || destroyed || inAppForeground || screenOffPaused || pets.isEmpty()) {
+            val ch = renderChoreographer
+            if (!running || destroyed || inAppForeground || screenOffPaused || pets.isEmpty() || ch == null) {
                 running = false
                 return
             }
-            Choreographer.getInstance().postFrameCallback(this)
+            ch.postFrameCallback(this)
 
             var anyBusy = false
             for (i in 0 until pets.size) {
@@ -712,13 +846,20 @@ class ChibiOverlayService : Service() {
                     break
                 }
             }
+            val now = SystemClock.uptimeMillis()
+            val boosting = now < boostUntilMs
             val lowPower = lowPowerEffective()
             val capFps = when {
                 thermalThrottled -> 10
-                lowPower -> if (anyBusy) 22 else 10
-                else -> if (anyBusy) 30 else min(cfg.idleFps, 15)
+                lowPower -> if (boosting || anyBusy) 24 else 12
+                boosting || anyBusy -> 60
+                else -> cfg.idleFps.coerceIn(15, 60)
             }.coerceAtLeast(10)
-            val minIntervalNanos = (1_000_000_000L / capFps) - 1_500_000L
+            val minIntervalNanos = if (capFps >= 60) {
+                14_500_000L // Lock 120Hz/144Hz displays cleanly to steady 60 FPS
+            } else {
+                (1_000_000_000L / capFps) - 1_500_000L
+            }
             if (lastDrawNanos != 0L && nanos - lastDrawNanos < minIntervalNanos) return
 
             val dt = if (lastFrameNanos == 0L) {
@@ -728,7 +869,6 @@ class ChibiOverlayService : Service() {
             }
             lastFrameNanos = nanos
             lastDrawNanos = nanos
-            val now = SystemClock.uptimeMillis()
             if (lastStatTickMs == 0L) {
                 lastStatTickMs = now
             } else if (now - lastStatTickMs >= 30_000L) {
@@ -737,12 +877,40 @@ class ChibiOverlayService : Service() {
                 ChibiPrefs.addCompanionSeconds(this@ChibiOverlayService, deltaSec)
             }
 
+            val t0 = SystemClock.elapsedRealtime()
             for (i in 0 until pets.size) {
                 pets[i].step(dt, now)
             }
-            syncStageBounds()
             gl?.draw(nanos)
-            if (stageAttached) fxOverlay.step(now)
+            val renderMs = SystemClock.elapsedRealtime() - t0
+            if (activeGraphicsBackend == "VULKAN" && renderMs > 120L) {
+                slowVulkanFrames++
+                if (slowVulkanFrames >= 5) {
+                    slowVulkanFrames = 0
+                    AppLogger.w("FILAMENT", "Vulkan frame stall detected (${renderMs}ms/frame); falling back to OpenGL ES")
+                    cfg = cfg.copy(graphicsBackend = 2)
+                    loadedSig = ""
+                    clearPets()
+                    gl?.destroy()
+                    gl = null
+                    reloadModels()
+                    return
+                }
+            } else {
+                slowVulkanFrames = 0
+            }
+
+            val needFx = stageAttached && fxOverlay.hasActiveFx()
+            val needBounds = now - lastBoundsCheckMs >= 120L
+            if (needFx || needBounds) {
+                if (needBounds) lastBoundsCheckMs = now
+                main.post {
+                    if (!destroyed) {
+                        if (needBounds) syncStageBounds()
+                        if (needFx && stageAttached) fxOverlay.step(now)
+                    }
+                }
+            }
 
             if (cfg.speech && !silentModeActive && now > nextAutoTalk && pets.isNotEmpty()) {
                 val intervalBase = if (lowPower) 360_000L else 180_000L
@@ -780,18 +948,25 @@ class ChibiOverlayService : Service() {
             if (py < minY) minY = py
             if (py > maxY) maxY = py
         }
-        // Stable 62% screen-height SurfaceView window: only shifts if a chibi goes above the top edge
-        val padTop = cfg.sizeDp + 64f
-        val reqTopPx = ((minY - padTop) * density).toInt().coerceIn(0, max(0, screenHPx - stageHPx))
-        val curBottom = stageYPx + stageHPx
-        val reqBottomPx = ((maxY + 48f) * density).toInt().coerceIn(200, screenHPx)
-        if (reqTopPx < stageYPx || reqBottomPx > curBottom) {
-            val newY = reqTopPx.coerceIn(0, max(0, screenHPx - stageHPx))
-            if (newY != stageYPx) {
+        // Cover the full union of all active chibis (top halo to bottom feet + 48dp padding)
+        val padTop = cfg.sizeDp + 56f
+        val padBottom = 48f
+        val reqTopPx = ((minY - padTop) * density).toInt().coerceIn(0, max(0, screenHPx - 240))
+        val reqBottomPx = ((maxY + padBottom) * density).toInt().coerceIn(reqTopPx + 240, screenHPx)
+        val minStageH = (screenHPx * 0.62f).toInt().coerceAtLeast(320)
+        val reqHeightPx = (reqBottomPx - reqTopPx).coerceIn(minStageH, screenHPx)
+        val clampedTopPx = reqTopPx.coerceIn(0, max(0, screenHPx - reqHeightPx))
+
+        if (clampedTopPx < stageYPx || reqBottomPx > stageYPx + stageHPx || reqHeightPx > stageHPx) {
+            val newY = clampedTopPx
+            val newH = maxOf(reqHeightPx, stageHPx).coerceAtMost(screenHPx - newY)
+            if (newY != stageYPx || newH != stageHPx) {
                 stageYPx = newY
+                stageHPx = newH
                 stageLp.y = newY
+                stageLp.height = newH
                 fxOverlay.setOriginOffsetDp(stageXPx / density, newY / density)
-                AppLogger.i("OVERLAY", "Stage bounds lifted: y=$newY, h=$stageHPx")
+                AppLogger.i("OVERLAY", "Stage bounds updated: y=$newY, h=$newH (union=${reqTopPx}..$reqBottomPx)")
                 try {
                     if (stageRoot.isAttachedToWindow) wm.updateViewLayout(stageRoot, stageLp)
                 } catch (_: Exception) {
@@ -801,12 +976,15 @@ class ChibiOverlayService : Service() {
     }
 
     private fun wake() {
-        if (running || destroyed || inAppForeground || screenOffPaused || pets.isEmpty()) return
-        running = true
-        lastFrameNanos = 0L
-        lastDrawNanos = 0L
-        Choreographer.getInstance().removeFrameCallback(frame)
-        Choreographer.getInstance().postFrameCallback(frame)
+        renderHandler.post {
+            val ch = renderChoreographer ?: Choreographer.getInstance().also { renderChoreographer = it }
+            if (running || destroyed || inAppForeground || screenOffPaused || pets.isEmpty()) return@post
+            running = true
+            lastFrameNanos = 0L
+            lastDrawNanos = 0L
+            ch.removeFrameCallback(frame)
+            ch.postFrameCallback(frame)
+        }
     }
 
     private fun updateNotification() {
@@ -864,7 +1042,8 @@ class ChibiOverlayService : Service() {
     private fun triggerSystemReaction(kind: String, emote: Int, hop: Boolean = false, dance: Boolean = false) {
         if (destroyed || inAppForeground || pets.isEmpty()) return
         AppLogger.i("REACTION", "Triggered reaction=$kind hop=$hop dance=$dance")
-        main.post {
+        boostFps()
+        renderHandler.post {
             if (destroyed || inAppForeground || pets.isEmpty()) return@post
             for (i in 0 until pets.size) {
                 val p = pets[i]
@@ -873,9 +1052,11 @@ class ChibiOverlayService : Service() {
                     hop -> p.hopInPlace()
                 }
                 if (stageAttached) {
-                    fxOverlay.emote(emote) { p.publicAnchor() }
-                    if (i == 0 && cfg.speech) {
-                        fxOverlay.speak(ChibiStrings.reactionLine(kind, cfg), force = true) { p.publicAnchor() }
+                    main.post {
+                        fxOverlay.emote(emote) { p.publicAnchor() }
+                        if (i == 0 && cfg.speech) {
+                            fxOverlay.speak(ChibiStrings.reactionLine(kind, cfg), force = true) { p.publicAnchor() }
+                        }
                     }
                 }
             }
@@ -893,7 +1074,16 @@ class ChibiOverlayService : Service() {
                 musicPlayingActive = am.isMusicActive
                 val cb = object : AudioManager.AudioPlaybackCallback() {
                     override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-                        if (destroyed || !cfg.reactionsMaster || !cfg.reactMusic) return
+                        if (destroyed || !cfg.reactionsMaster) return
+                        val now = SystemClock.uptimeMillis()
+                        if (cfg.reactTimer && configs?.any {
+                                it.audioAttributes.usage == AudioAttributes.USAGE_ALARM
+                            } == true && now - lastAlarmAt >= 12_000L
+                        ) {
+                            lastAlarmAt = now
+                            triggerSystemReaction("alarm_ring", ChibiFxView.EMOTE_ALARM, hop = true)
+                        }
+                        if (!cfg.reactMusic) return
                         val playing = am.isMusicActive || !configs.isNullOrEmpty()
                         if (playing != musicPlayingActive) {
                             musicPlayingActive = playing
@@ -905,10 +1095,48 @@ class ChibiOverlayService : Service() {
                 }
                 playbackCb = cb
                 am.registerAudioPlaybackCallback(cb, main)
+
+                val rcb = object : AudioManager.AudioRecordingCallback() {
+                    override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                        if (destroyed || !cfg.reactionsMaster || !cfg.reactRecording) return
+                        val now = SystemClock.uptimeMillis()
+                        if (!configs.isNullOrEmpty() && now - lastRecReactAt >= 10_000L) {
+                            lastRecReactAt = now
+                            triggerSystemReaction("rec_audio", ChibiFxView.EMOTE_MIC)
+                        }
+                    }
+                }
+                recordingCb = rcb
+                am.registerAudioRecordingCallback(rcb, main)
             }
             main.postDelayed(musicPollRun, 1500L)
         } catch (_: Exception) {
         }
+
+        try {
+            val dm = getSystemService(DISPLAY_SERVICE) as? DisplayManager
+            displayMgr = dm
+            if (dm != null) {
+                val dl = object : DisplayManager.DisplayListener {
+                    override fun onDisplayAdded(displayId: Int) {
+                        if (destroyed || !cfg.reactionsMaster || !cfg.reactRecording) return
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastRecReactAt >= 10_000L) {
+                            lastRecReactAt = now
+                            triggerSystemReaction("rec_screen", ChibiFxView.EMOTE_REC, dance = true)
+                        }
+                    }
+
+                    override fun onDisplayRemoved(displayId: Int) {}
+                    override fun onDisplayChanged(displayId: Int) {}
+                }
+                displayListener = dl
+                dm.registerDisplayListener(dl, main)
+            }
+        } catch (_: Exception) {
+        }
+
+        registerShakeSensor()
 
         try {
             val filter = IntentFilter().apply {
@@ -998,6 +1226,21 @@ class ChibiOverlayService : Service() {
             }
         }
         playbackCb = null
+        recordingCb?.let { cb ->
+            try {
+                audioMgr?.unregisterAudioRecordingCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        recordingCb = null
+        displayListener?.let { dl ->
+            try {
+                displayMgr?.unregisterDisplayListener(dl)
+            } catch (_: Exception) {
+            }
+        }
+        displayListener = null
+        unregisterShakeSensor()
         netCb?.let { cb ->
             try {
                 connMgr?.unregisterNetworkCallback(cb)
@@ -1014,23 +1257,88 @@ class ChibiOverlayService : Service() {
         torchCb = null
     }
 
+    private fun registerShakeSensor() {
+        if (shakeListener != null || screenOffPaused || !cfg.gyroShakeEnabled) return
+        val sm = (sensorMgr ?: getSystemService(SENSOR_SERVICE) as? SensorManager)?.also { sensorMgr = it } ?: return
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent?) {
+                if (destroyed || screenOffPaused || !cfg.reactionsMaster || !cfg.gyroShakeEnabled) return
+                val v = event?.values ?: return
+                val gx = v[0] / SensorManager.GRAVITY_EARTH
+                val gy = v[1] / SensorManager.GRAVITY_EARTH
+                val gz = v[2] / SensorManager.GRAVITY_EARTH
+                val gForce = kotlin.math.sqrt(gx * gx + gy * gy + gz * gz)
+                if (gForce > 2.45f) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastShakeAt >= 3500L) {
+                        lastShakeAt = now
+                        triggerSystemReaction("shake", ChibiFxView.EMOTE_DIZZY, hop = true)
+                    }
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        shakeListener = listener
+        sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
+    }
+
+    private fun unregisterShakeSensor() {
+        val listener = shakeListener ?: return
+        shakeListener = null
+        try {
+            sensorMgr?.unregisterListener(listener)
+        } catch (_: Exception) {
+        }
+    }
+
     // ------------------------------------------------------------------ Single Shared Filament Engine & Scene
 
+    private fun createEngineWithFallback(): Engine {
+        val vkSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
+        val wantVulkan = cfg.graphicsBackend == 1 && vkSupported
+        if (wantVulkan) {
+            try {
+                val eng = Engine.Builder().backend(Engine.Backend.VULKAN).build()
+                activeGraphicsBackend = "VULKAN"
+                AppLogger.i("FILAMENT", "Engine initialized on renderThread with backend=VULKAN")
+                return eng
+            } catch (t: Throwable) {
+                AppLogger.w("FILAMENT", "Vulkan backend failed (${t.message}); falling back to OpenGL ES", t)
+            }
+        } else {
+            val reason = when {
+                cfg.graphicsBackend == 1 && !vkSupported -> "Vulkan unsupported on API ${Build.VERSION.SDK_INT}"
+                cfg.graphicsBackend == 2 -> "user selected OpenGL ES"
+                else -> "Auto (OpenGL ES default for smooth translucent overlay)"
+            }
+            AppLogger.i("FILAMENT", "Using OpenGL ES backend ($reason)")
+        }
+        activeGraphicsBackend = "OPENGL"
+        return Engine.Builder().backend(Engine.Backend.OPENGL).build()
+    }
+
     private inner class SharedSceneGl {
-        val engine: Engine = Engine.create()
+        val engine: Engine = createEngineWithFallback()
         val renderer: Renderer = engine.createRenderer()
         val scene: Scene = engine.createScene()
         val view = engine.createView()
         val camEntity = EntityManager.get().create()
         val camera: Camera = engine.createCamera(camEntity)
-        val ui = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
         val provider = UbershaderProvider(engine)
         val loader = AssetLoader(engine, provider, EntityManager.get())
         val resources = ResourceLoader(engine)
         val lights = IntArray(2) { EntityManager.get().create() }
         var swap: SwapChain? = null
+        private var currentSurface: Surface? = null
         private var vpW = 0
         private var vpH = 0
+        private var lastProjOx = Int.MIN_VALUE
+        private var lastProjOy = Int.MIN_VALUE
+        private var lastProjW = -1
+        private var lastProjH = -1
         private var msaaEnabled = false
 
         init {
@@ -1053,38 +1361,54 @@ class ChibiOverlayService : Service() {
                 .color(0.85f, 0.9f, 1f).intensity(45_000f).direction(-0.5f, -0.2f, -0.8f).build(engine, lights[1])
             scene.addEntities(lights)
             camera.lookAt(0.0, 0.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
-            AppLogger.i("FILAMENT", "SharedSceneGl initialized (lowPower=${lowPowerEffective()}, thermal=$thermalThrottled)")
+            AppLogger.i("FILAMENT", "SharedSceneGl initialized (backend=$activeGraphicsBackend, lowPower=${lowPowerEffective()}, thermal=$thermalThrottled)")
 
-            ui.isOpaque = false
-            ui.renderCallback = object : UiHelper.RendererCallback {
-                override fun onNativeWindowChanged(surface: Surface) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        try {
-                            surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                        } catch (_: Exception) {
-                        }
+            main.post {
+                if (::surfaceView.isInitialized && surfaceView.holder.surface?.isValid == true) {
+                    val surf = surfaceView.holder.surface
+                    val w = surfaceView.width
+                    val h = surfaceView.height
+                    renderHandler.post {
+                        onSurfaceChanged(surf, w, h)
+                        wake()
                     }
-                    swap?.let { engine.destroySwapChain(it) }
-                    swap = engine.createSwapChain(surface, ui.swapChainFlags)
-                    syncViewport(surfaceView.width, surfaceView.height)
-                    wake()
-                }
-
-                override fun onDetachedFromSurface() {
-                    swap?.let {
-                        engine.destroySwapChain(it)
-                        engine.flushAndWait()
-                    }
-                    swap = null
-                }
-
-                override fun onResized(width: Int, height: Int) {
-                    val w = if (width > 0) width else surfaceView.width
-                    val h = if (height > 0) height else surfaceView.height
-                    syncViewport(w, h)
                 }
             }
-            ui.attachTo(surfaceView)
+        }
+
+        fun onSurfaceChanged(surface: Surface, w: Int, h: Int) {
+            if (!surface.isValid) return
+            if (swap == null || currentSurface !== surface) {
+                swap?.let { engine.destroySwapChain(it) }
+                swap = null
+                currentSurface = null
+                try {
+                    swap = engine.createSwapChain(surface, SwapChain.CONFIG_TRANSPARENT)
+                    currentSurface = surface
+                } catch (t: Throwable) {
+                    AppLogger.w("FILAMENT", "SwapChain creation failed on $activeGraphicsBackend", t)
+                    if (activeGraphicsBackend == "VULKAN") {
+                        AppLogger.w("FILAMENT", "Falling back to OpenGL ES after Vulkan SwapChain failure")
+                        cfg = cfg.copy(graphicsBackend = 2)
+                        loadedSig = ""
+                        clearPets()
+                        destroy()
+                        gl = null
+                        reloadModels()
+                    }
+                    return
+                }
+            }
+            syncViewport(w, h)
+        }
+
+        fun onSurfaceDestroyed() {
+            swap?.let {
+                engine.destroySwapChain(it)
+                engine.flushAndWait()
+            }
+            swap = null
+            currentSurface = null
         }
 
         fun applyQuality() {
@@ -1094,13 +1418,10 @@ class ChibiOverlayService : Service() {
             view.isShadowingEnabled = false
             view.dithering = com.google.android.filament.View.Dithering.NONE
             view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
-                enabled = true
+                enabled = lowPower || thermalThrottled
                 if (lowPower || thermalThrottled) {
-                    minScale = 0.55f
-                    maxScale = 0.60f
-                } else {
                     minScale = 0.60f
-                    maxScale = 0.65f
+                    maxScale = 0.60f
                 }
             }
             if (msaaEnabled) {
@@ -1117,13 +1438,18 @@ class ChibiOverlayService : Service() {
                 vpW = w
                 vpH = h
                 view.viewport = Viewport(0, 0, w, h)
-                ui.setDesiredSize(w, h)
             }
-            val ox = (stageXPx / density).toDouble()
-            val oy = (stageYPx / density).toDouble()
-            val wDp = (w / density).toDouble()
-            val hDp = (h / density).toDouble()
-            camera.setProjection(Camera.Projection.ORTHO, ox, ox + wDp, -(oy + hDp), -oy, 1.0, 10000.0)
+            if (lastProjOx != stageXPx || lastProjOy != stageYPx || lastProjW != w || lastProjH != h) {
+                lastProjOx = stageXPx
+                lastProjOy = stageYPx
+                lastProjW = w
+                lastProjH = h
+                val ox = (stageXPx / density).toDouble()
+                val oy = (stageYPx / density).toDouble()
+                val wDp = (w / density).toDouble()
+                val hDp = (h / density).toDouble()
+                camera.setProjection(Camera.Projection.ORTHO, ox, ox + wDp, -(oy + hDp), -oy, 1.0, 10000.0)
+            }
         }
 
         fun loadModel(buf: ByteBuffer, name: String): ChibiGlbHelper.Model? {
@@ -1140,6 +1466,7 @@ class ChibiOverlayService : Service() {
 
         fun unloadModel(m: ChibiGlbHelper.Model) {
             scene.removeEntities(m.asset.entities)
+            m.destroyWrapper()
             loader.destroyAsset(m.asset)
         }
 
@@ -1158,8 +1485,10 @@ class ChibiOverlayService : Service() {
         }
 
         fun destroy() {
-            ui.detach()
-            swap?.let { engine.destroySwapChain(it) }
+            swap?.let {
+                engine.destroySwapChain(it)
+                engine.flushAndWait()
+            }
             swap = null
             resources.destroy()
             loader.destroy()
@@ -1195,6 +1524,7 @@ class ChibiOverlayService : Service() {
         private var lastTouchW = -1
         private var lastTouchH = -1
         private var lastTouchFlags = -1
+        private var lastTouchUpdateMs = 0L
 
         private val screenWDp = screenWPx / density
         private var petX = 160f
@@ -1306,23 +1636,32 @@ class ChibiOverlayService : Service() {
                 gravity = Gravity.TOP or Gravity.START
             }
             if (!cfg.touchLocked) {
-                wm.addView(touchTarget, touchLp)
+                main.post {
+                    if (!destroyed && !touchTarget.isAttachedToWindow) {
+                        try {
+                            wm.addView(touchTarget, touchLp)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
             }
             syncTouchPosition()
             idle(SystemClock.uptimeMillis(), 900L + (index * 500L))
         }
 
         fun setTouchVisible(visible: Boolean) {
-            if (cfg.touchLocked) {
-                if (touchTarget.isAttachedToWindow) {
-                    try {
-                        wm.removeView(touchTarget)
-                    } catch (_: Exception) {
+            main.post {
+                if (cfg.touchLocked) {
+                    if (touchTarget.isAttachedToWindow) {
+                        try {
+                            wm.removeView(touchTarget)
+                        } catch (_: Exception) {
+                        }
                     }
+                    return@post
                 }
-                return
+                touchTarget.visibility = if (visible) View.VISIBLE else View.GONE
             }
-            touchTarget.visibility = if (visible) View.VISIBLE else View.GONE
         }
 
         private fun margin() = max(cfg.sizeDp * 0.35f, 18f)
@@ -1442,22 +1781,6 @@ class ChibiOverlayService : Service() {
         }
 
         private fun syncTouchPosition() {
-            if (cfg.touchLocked) {
-                if (touchTarget.isAttachedToWindow) {
-                    try {
-                        wm.removeView(touchTarget)
-                    } catch (_: Exception) {
-                    }
-                }
-                return
-            }
-            if (!touchTarget.isAttachedToWindow) {
-                try {
-                    wm.addView(touchTarget, touchLp)
-                } catch (_: Exception) {
-                    return
-                }
-            }
             val sitExtra = if (state == SIT) cfg.sizeDp * (cfg.sitDepthPct / 100f) else 0f
             val torsoPxY = (petY + sitExtra - cfg.sizeDp * 0.48f) * density
             val centerPxX = petX * density
@@ -1465,20 +1788,44 @@ class ChibiOverlayService : Service() {
             val tFlags = touchFlags()
             val tx = (centerPxX - touchW / 2f).toInt()
             val ty = (torsoPxY - touchH / 2f).toInt()
-            if (tx != lastTouchX || ty != lastTouchY || touchW != lastTouchW || touchH != lastTouchH || tFlags != lastTouchFlags) {
-                touchLp.x = tx
-                touchLp.y = ty
-                touchLp.width = touchW
-                touchLp.height = touchH
-                touchLp.flags = tFlags
+            val nowMs = SystemClock.uptimeMillis()
+            val movedEnough = abs(tx - lastTouchX) >= 8 || abs(ty - lastTouchY) >= 8
+            val sizeOrFlagsChanged = touchW != lastTouchW || touchH != lastTouchH || tFlags != lastTouchFlags
+            val isMovingAnim = state == WALK || state == DROP || state == HOP
+            val timeReady = !isMovingAnim || (nowMs - lastTouchUpdateMs >= 45L)
+            if (sizeOrFlagsChanged || (movedEnough && timeReady) || (lastTouchX == Int.MIN_VALUE) || cfg.touchLocked) {
                 lastTouchX = tx
                 lastTouchY = ty
                 lastTouchW = touchW
                 lastTouchH = touchH
                 lastTouchFlags = tFlags
-                try {
-                    wm.updateViewLayout(touchTarget, touchLp)
-                } catch (_: Exception) {
+                lastTouchUpdateMs = nowMs
+                main.post {
+                    if (cfg.touchLocked) {
+                        if (touchTarget.isAttachedToWindow) {
+                            try {
+                                wm.removeView(touchTarget)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        return@post
+                    }
+                    touchLp.x = tx
+                    touchLp.y = ty
+                    touchLp.width = touchW
+                    touchLp.height = touchH
+                    touchLp.flags = tFlags
+                    if (!touchTarget.isAttachedToWindow) {
+                        try {
+                            wm.addView(touchTarget, touchLp)
+                        } catch (_: Exception) {
+                        }
+                        return@post
+                    }
+                    try {
+                        wm.updateViewLayout(touchTarget, touchLp)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -1676,6 +2023,7 @@ class ChibiOverlayService : Service() {
 
         private fun handleTouch(ev: MotionEvent): Boolean {
             if (cfg.touchLocked) return false
+            boostFps()
             val x = ev.x / density
             val y = ev.y / density
             val tHDp = touchH / density
@@ -1846,15 +2194,21 @@ class ChibiOverlayService : Service() {
 
         fun destroy() {
             main.removeCallbacks(holdRun)
-            try {
-                if (touchTarget.isAttachedToWindow) wm.removeView(touchTarget)
-            } catch (_: Exception) {
+            main.post {
+                try {
+                    if (touchTarget.isAttachedToWindow) wm.removeView(touchTarget)
+                } catch (_: Exception) {
+                }
             }
             sg.unloadModel(model)
         }
     }
 
     companion object {
+        @Volatile
+        var activeGraphicsBackend: String = "OPENGL"
+            private set
+
         private const val TAG = "ChibiOverlayService"
         private const val CHANNEL_ID = "blueos_chibi_overlay"
         private const val NOTIF_ID = 1090
@@ -1864,6 +2218,7 @@ class ChibiOverlayService : Service() {
         private const val ACTION_APP_FOREGROUND = "com.rizqing.blueoschibi.APP_FOREGROUND"
         private const val ACTION_APP_BACKGROUND = "com.rizqing.blueoschibi.APP_BACKGROUND"
         const val ACTION_SOCIAL_APP = "com.rizqing.blueoschibi.SOCIAL_APP"
+        const val ACTION_LIVE_ACTIVITY = "com.rizqing.blueoschibi.LIVE_ACTIVITY"
 
         private const val IDLE = 0
         private const val WALK = 1

@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -13,6 +17,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -54,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +78,7 @@ import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -80,6 +87,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -193,16 +201,25 @@ private val SquarePhoneIcon: ImageVector by lazy {
     }.build()
 }
 
+private enum class CropTarget {
+    AVATAR,
+    BANNER,
+    PROFILE_BG,
+    SHORTCUT,
+    INTRO_ICON,
+}
+
 @Composable
 fun MochyMusicIntro(
     config: ChibiConfig,
     onFinished: () -> Unit,
 ) {
-    val popScale = remember { Animatable(0.35f) }
-    val squashX = remember { Animatable(1.22f) }
-    val squashY = remember { Animatable(0.78f) }
-    val textAlpha = remember { Animatable(0f) }
-    val textSlide = remember { Animatable(24f) }
+    var stage by remember { mutableIntStateOf(1) }
+    val stage1Alpha = remember { Animatable(0f) }
+    val stage1Scale = remember { Animatable(0.76f) }
+    val stage1Blur = remember { Animatable(20f) }
+    val stage2Alpha = remember { Animatable(0f) }
+    val stage2Scale = remember { Animatable(0.88f) }
 
     val customIconBitmap = remember(config.introIconPath, config.introIconVersion) {
         val f = config.introIconPath.takeIf { it.isNotEmpty() }?.let(::File)
@@ -217,200 +234,113 @@ fun MochyMusicIntro(
         }
     }
 
-    val pulse = rememberInfiniteTransition(label = "mochy_pulse")
-    val ringScale by pulse.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.48f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(950, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ring_scale",
-    )
-    val ringAlpha by pulse.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(950, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ring_alpha",
-    )
-    val beatPhase by pulse.animateFloat(
-        initialValue = 0f,
-        targetValue = (Math.PI * 2).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "beat_phase",
-    )
-
     LaunchedEffect(Unit) {
+        // Stage 1 (~650ms): Pure black background, custom/chibi icon scales in with blur-to-sharp fade
+        launch { stage1Alpha.animateTo(1f, tween(340)) }
         launch {
-            popScale.animateTo(
+            stage1Scale.animateTo(
                 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow,
-                ),
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
             )
         }
+        launch { stage1Blur.animateTo(0f, tween(420, easing = FastOutSlowInEasing)) }
+        delay(650L)
+
+        // Stage 2 (~650ms): Cross-fade smoothly into BA Companion app logo with gentle pulse
+        stage = 2
+        launch { stage1Alpha.animateTo(0f, tween(260)) }
+        launch { stage2Alpha.animateTo(1f, tween(320)) }
         launch {
-            squashX.animateTo(
-                1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioHighBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
+            stage2Scale.animateTo(
+                1.05f,
+                spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow),
             )
         }
-        launch {
-            squashY.animateTo(
-                1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioHighBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
-        }
-        delay(220)
-        launch { textAlpha.animateTo(1f, tween(380)) }
-        launch { textSlide.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-        delay(1100)
+        delay(650L)
         onFinished()
     }
 
-    val primary = COUITheme.colorScheme.primary
-    val secondary = COUITheme.colorScheme.secondaryContainer
-    val bg = COUITheme.colorScheme.background
+    val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && stage1Blur.value > 0.4f) {
+        Modifier.blur(stage1Blur.value.dp)
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        secondary.copy(alpha = 0.45f),
-                        bg,
-                        primary.copy(alpha = 0.14f),
-                    ),
-                ),
-            )
+            .background(Color.Black)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { onFinished() },
         contentAlignment = Alignment.Center,
     ) {
-        val noteOffsets = listOf(-86.dp to -110.dp, 88.dp to -96.dp, 70.dp to 74.dp)
-        val noteGlyphs = listOf("♪", "♫", "✦")
-        noteOffsets.forEachIndexed { idx, (dx, dy) ->
-            val bobY = sin(beatPhase + idx * 1.4f) * 10f
-            Text(
-                text = noteGlyphs[idx],
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = primary.copy(alpha = 0.72f),
-                modifier = Modifier
-                    .offset(x = dx, y = dy)
-                    .graphicsLayer {
-                        translationY = bobY
-                        rotationZ = sin(beatPhase + idx) * 12f
-                    },
-            )
+        // Stage 1: Custom Intro Icon / Default Chibi Icon
+        Box(
+            modifier = Modifier
+                .size(124.dp)
+                .graphicsLayer {
+                    alpha = stage1Alpha.value
+                    scaleX = stage1Scale.value
+                    scaleY = stage1Scale.value
+                }
+                .then(blurMod)
+                .clip(RoundedCornerShape(34.dp))
+                .background(Color(0x18FFFFFF))
+                .padding(4.dp),
+        ) {
+            if (customIconBitmap != null) {
+                Image(
+                    bitmap = customIconBitmap,
+                    contentDescription = "Intro Icon",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(30.dp)),
+                )
+            } else {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_art),
+                    contentDescription = "Intro Icon",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(30.dp)),
+                )
+            }
         }
 
+        // Stage 2: BA Companion App Logo + Title
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.graphicsLayer {
+                alpha = stage2Alpha.value
+                scaleX = stage2Scale.value
+                scaleY = stage2Scale.value
+            },
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(136.dp)
-                        .scale(ringScale)
-                        .alpha(ringAlpha)
-                        .clip(CircleShape)
-                        .background(primary),
-                )
-
-                Box(
-                    modifier = Modifier
-                        .size(116.dp)
-                        .graphicsLayer {
-                            scaleX = popScale.value * squashX.value
-                            scaleY = popScale.value * squashY.value
-                        }
-                        .clip(RoundedCornerShape(34.dp))
-                        .background(primary.copy(alpha = 0.18f))
-                        .padding(6.dp),
-                ) {
-                    if (customIconBitmap != null) {
-                        Image(
-                            bitmap = customIconBitmap,
-                            contentDescription = "Intro Icon",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(28.dp)),
-                        )
-                    } else {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_launcher_art),
-                            contentDescription = "BA Companion",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(28.dp)),
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(22.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Image(
+                painter = painterResource(id = R.drawable.ic_launcher_art),
+                contentDescription = "BA Companion",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .height(26.dp)
-                    .alpha(textAlpha.value),
-            ) {
-                for (i in 0 until 5) {
-                    val hFrac = 0.35f + 0.65f * ((sin(beatPhase * 2f + i * 0.9f) + 1f) * 0.5f)
-                    Box(
-                        modifier = Modifier
-                            .width(6.dp)
-                            .height((22f * hFrac).dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(primary.copy(alpha = 0.85f)),
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.graphicsLayer {
-                    alpha = textAlpha.value
-                    translationY = textSlide.value
-                },
-            ) {
-                Text(
-                    text = "BA Companion",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = COUITheme.colorScheme.labelPrimary,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Tap anywhere to enter",
-                    fontSize = 13.sp,
-                    color = COUITheme.colorScheme.labelSecondary,
-                )
-            }
+                    .size(104.dp)
+                    .clip(RoundedCornerShape(28.dp)),
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "BA Companion",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (stage >= 2) "Tap anywhere to skip" else "",
+                fontSize = 12.sp,
+                color = Color(0x99FFFFFF),
+            )
         }
     }
 }
@@ -462,57 +392,90 @@ fun MainScreen(
         }
     }
 
+    var cropRequest by remember { mutableStateOf<Pair<Uri, CropTarget>?>(null) }
+
     val avatarPhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) {
-            val updated = ChibiPrefs.saveProfileAvatar(context, uri)
-            if (updated != null) {
-                onConfigChange(updated)
-                statusBanner = "Updated profile avatar."
-            }
-        }
+        if (uri != null) cropRequest = uri to CropTarget.AVATAR
     }
 
     val bannerPhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) {
-            val updated = ChibiPrefs.saveAboutBanner(context, uri)
-            if (updated != null) {
-                onConfigChange(updated)
-                statusBanner = "Updated About banner photo."
-            } else {
-                statusBanner = "Could not load selected photo."
-            }
-        }
+        if (uri != null) cropRequest = uri to CropTarget.BANNER
+    }
+
+    val profileBgPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) cropRequest = uri to CropTarget.PROFILE_BG
     }
 
     val customShortcutLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) {
-            val ok = ChibiPrefs.pinCustomIconShortcut(context, uri)
-            statusBanner = if (ok) {
-                "Home screen shortcut request sent!"
-            } else {
-                "Your launcher does not support pinned shortcuts."
-            }
-        }
+        if (uri != null) cropRequest = uri to CropTarget.SHORTCUT
     }
 
     val introIconLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) {
-            val updated = ChibiPrefs.saveIntroIcon(context, uri)
-            if (updated != null) {
-                onConfigChange(updated)
-                statusBanner = "Updated launch intro icon."
-            } else {
-                statusBanner = "Could not load selected icon."
-            }
+        if (uri != null) cropRequest = uri to CropTarget.INTRO_ICON
+    }
+
+    cropRequest?.let { (cropUri, target) ->
+        val (cropTitle, ratio, circleMask) = when (target) {
+            CropTarget.AVATAR -> Triple("Crop Profile Avatar", 1f, true)
+            CropTarget.BANNER -> Triple("Crop About Banner", 1.55f, false)
+            CropTarget.PROFILE_BG -> Triple("Crop Profile Background", 1.55f, false)
+            CropTarget.SHORTCUT -> Triple("Crop Shortcut Icon", 1f, false)
+            CropTarget.INTRO_ICON -> Triple("Crop Launch Intro Icon", 1f, false)
         }
+        ImageCropDialog(
+            uri = cropUri,
+            title = cropTitle,
+            aspectRatio = ratio,
+            isCircleMask = circleMask,
+            onDismiss = { cropRequest = null },
+            onConfirm = { bmp ->
+                cropRequest = null
+                when (target) {
+                    CropTarget.AVATAR -> {
+                        val updated = ChibiPrefs.saveProfileAvatarBitmap(context, bmp)
+                        if (updated != null) {
+                            onConfigChange(updated)
+                            statusBanner = "Updated profile avatar."
+                        }
+                    }
+                    CropTarget.BANNER -> {
+                        val updated = ChibiPrefs.saveAboutBannerBitmap(context, bmp)
+                        if (updated != null) {
+                            onConfigChange(updated)
+                            statusBanner = "Updated About banner photo."
+                        }
+                    }
+                    CropTarget.PROFILE_BG -> {
+                        val updated = ChibiPrefs.saveProfileBgBitmap(context, bmp)
+                        if (updated != null) {
+                            onConfigChange(updated)
+                            statusBanner = "Updated profile background."
+                        }
+                    }
+                    CropTarget.SHORTCUT -> {
+                        val ok = ChibiPrefs.pinCustomIconShortcutBitmap(context, bmp)
+                        statusBanner = if (ok) "Home screen shortcut request sent!" else "Launcher does not support pinned shortcuts."
+                    }
+                    CropTarget.INTRO_ICON -> {
+                        val updated = ChibiPrefs.saveIntroIconBitmap(context, bmp)
+                        if (updated != null) {
+                            onConfigChange(updated)
+                            statusBanner = "Updated launch intro icon."
+                        }
+                    }
+                }
+            },
+        )
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -664,7 +627,7 @@ fun MainScreen(
                     statusBanner = "Cleared imported voice clips."
                 },
             )
-            AppTab.Settings -> SettingsTab(
+            AppTab.Settings -> SettingsScreen(
                 innerPadding = innerPadding,
                 scrollModifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
                 config = config,
@@ -725,6 +688,7 @@ fun MainScreen(
                         }
                     }
                 },
+                onOpenAbout = { selectedTab = AppTab.About.ordinal },
             )
             AppTab.About -> AboutTab(
                 innerPadding = innerPadding,
@@ -742,8 +706,14 @@ fun MainScreen(
                 onPickAvatar = {
                     avatarPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
+                onPickProfileBg = {
+                    profileBgPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
                 onResetAvatar = {
                     onConfigChange(ChibiPrefs.clearProfileAvatar(context))
+                },
+                onResetProfileBg = {
+                    onConfigChange(ChibiPrefs.clearProfileBg(context))
                 },
                 onResetBanner = {
                     onConfigChange(ChibiPrefs.clearAboutBanner(context))
@@ -979,8 +949,13 @@ private fun StageTab(
                 item { Chip(selected = false, onClick = { stageView.triggerReaction("music_on") }, label = "Music ♪") }
                 item { Chip(selected = false, onClick = { stageView.triggerReaction("silent_on") }, label = "Silent 🔇") }
                 item { Chip(selected = false, onClick = { stageView.triggerReaction("airplane_on") }, label = "Airplane ✈️") }
-                item { Chip(selected = false, onClick = { stageView.triggerReaction("charge_on") }, label = "Charge ⚡") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("charge_on") }, label = "Plug In ⚡") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("charge_off") }, label = "Unplug 🔋") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("battery_full") }, label = "Battery Full 💯") }
                 item { Chip(selected = false, onClick = { stageView.triggerReaction("battery_low") }, label = "Low Batt 🪫") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("rec_screen") }, label = "Recording 📹") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("stopwatch_run") }, label = "Stopwatch ⏱️") }
+                item { Chip(selected = false, onClick = { stageView.triggerReaction("shake") }, label = "Shake 💫") }
                 item { Chip(selected = false, onClick = { stageView.triggerReaction("torch_on") }, label = "Torch 🔦") }
                 item { Chip(selected = false, onClick = { stageView.triggerGift(0) }, label = "Cake") }
                 item { Chip(selected = false, onClick = { stageView.triggerGift(1) }, label = "Flower") }
@@ -1232,624 +1207,6 @@ private fun CharactersTab(
 }
 
 @Composable
-private fun SettingsTab(
-    innerPadding: PaddingValues,
-    scrollModifier: Modifier,
-    config: ChibiConfig,
-    strings: com.rizqing.blueoschibi.data.AppStrings,
-    statusBanner: String?,
-    onUpdateConfig: ((ChibiConfig) -> ChibiConfig) -> Unit,
-    onToggleOverlay: (Boolean) -> Unit,
-    onPickIntroIcon: () -> Unit,
-    onPinCustomIcon: () -> Unit,
-    onResetIntroIcon: () -> Unit,
-    onOpenOverlayPermission: () -> Unit,
-    onOpenSoftwareUpdate: () -> Unit,
-    onReplayTutorial: () -> Unit,
-    onOpenBatteryOptimization: () -> Unit,
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var ignoringBattery by remember {
-        val pm = context.getSystemService(PowerManager::class.java)
-        mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
-    }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasOverlayPerm = Settings.canDrawOverlays(context)
-                val pm = context.getSystemService(PowerManager::class.java)
-                ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    val fpsOptions = listOf("15 FPS (Coolest)", "24 FPS (Smooth)", "30 FPS (Balanced)", "60 FPS (Max)")
-    val fpsIndex = when {
-        config.idleFps <= 15 -> 0
-        config.idleFps <= 24 -> 1
-        config.idleFps <= 30 -> 2
-        else -> 3
-    }
-    val soundOptions = listOf("Mute", "SFX Only", "SFX + Voices")
-    val gridLabels = HomeGridPresets.map { it.label }
-    val gridIndex = HomeGridPresets.indexOfFirst {
-        if (!config.gridEnabled) !it.enabled else it.enabled && it.cols == config.gridCols && it.rows == config.gridRows
-    }.let { if (it >= 0) it else 1 }
-
-    val styleNames = MonetPaletteStyles.map { it.first }
-    val swatchColors = listOf(Color(0xFF128AFA)) + SeedColors.drop(1).mapNotNull { it.second }
-    var showBugReportDialog by remember { mutableStateOf(false) }
-    var a11yImeEnabled by remember { mutableStateOf(com.rizqing.blueoschibi.overlay.ImeStateBridge.isEnabled(context)) }
-    LaunchedEffect(Unit) {
-        a11yImeEnabled = com.rizqing.blueoschibi.overlay.ImeStateBridge.isEnabled(context)
-    }
-
-    if (showBugReportDialog) {
-        BugReportLogDialog(
-            isBm = strings.isBm,
-            onDismiss = { showBugReportDialog = false },
-        )
-    }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(scrollModifier),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 104.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (statusBanner != null) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.defaultColors(
-                        color = COUITheme.colorScheme.secondaryContainer,
-                    ),
-                ) {
-                    Text(
-                        text = statusBanner,
-                        fontSize = 13.sp,
-                        color = COUITheme.colorScheme.labelPrimary,
-                    )
-                }
-            }
-        }
-
-        item {
-            PreferenceCategory(title = "Home Screen Overlay")
-            CardListGroup {
-                item {
-                    SwitchPreference(
-                        checked = config.overlayEnabled,
-                        onCheckedChange = onToggleOverlay,
-                        title = "Floating Chibi Pet",
-                        summary = "Keep chibis floating even when app is closed",
-                    )
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = gridLabels,
-                        selectedIndex = gridIndex,
-                        title = "Home Screen Layout Grid",
-                        summary = "Match your launcher icons so chibis climb rows",
-                        onSelectedIndexChange = { idx ->
-                            val preset = HomeGridPresets[idx]
-                            onUpdateConfig {
-                                it.copy(
-                                    gridEnabled = preset.enabled,
-                                    gridCols = preset.cols,
-                                    gridRows = preset.rows,
-                                )
-                            }
-                        },
-                    )
-                }
-                item {
-                    SliderPreference(
-                        value = config.bottomSafeMarginDp.toFloat(),
-                        onValueChange = { v -> onUpdateConfig { it.copy(bottomSafeMarginDp = v.roundToInt()) } },
-                        title = if (strings.isBm) "Zon Selamat Bawah" else "Bottom Safe Margin",
-                        summary = if (config.bottomSafeMarginDp == 0) {
-                            "Off (0 dp) • Raise to keep chibis above keyboard"
-                        } else {
-                            "Clamped ${config.bottomSafeMarginDp} dp above bottom edge"
-                        },
-                        valueText = "${config.bottomSafeMarginDp} dp",
-                        valueRange = 0f..360f,
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.keyboardLift,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(keyboardLift = v) } },
-                        title = if (strings.isBm) "Terapung Atas Papan Kekunci" else "Float Above Keyboard",
-                        summary = if (strings.isBm) {
-                            "Angkat chibi secara automatik bila papan kekunci dibuka"
-                        } else {
-                            "Automatically lift chibis above the on-screen keyboard"
-                        },
-                    )
-                }
-                item {
-                    ArrowPreference(
-                        title = if (strings.isBm) "Enjin Kebolehcapaian IME (Pilihan)" else "Accessibility IME Engine (Optional)",
-                        summary = if (a11yImeEnabled) {
-                            if (strings.isBm) "Aktif • Enjin dwi-pengesan berjalan" else "Enabled • Dual-engine detection active"
-                        } else {
-                            if (strings.isBm) "Ketik untuk aktifkan pengesanan tambahan" else "Tap to enable secondary IME window detector"
-                        },
-                        onClick = {
-                            try {
-                                context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            } catch (_: Exception) {
-                            }
-                        },
-                    )
-                }
-                item {
-                    SliderPreference(
-                        value = config.touchAreaPct.toFloat(),
-                        onValueChange = { v -> onUpdateConfig { it.copy(touchAreaPct = v.roundToInt()) } },
-                        title = "Chibi Touch Area",
-                        summary = "Adjust hitbox without cropping character view",
-                        valueText = "${config.touchAreaPct}%",
-                        valueRange = 45f..130f,
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.touchLocked,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(touchLocked = v) } },
-                        title = "Lock Touch-Through",
-                        summary = "Pass all taps straight through chibis",
-                    )
-                }
-                item {
-                    ArrowPreference(
-                        title = "Overlay Permission",
-                        summary = if (hasOverlayPerm) "Granted" else "Tap to grant in Settings",
-                        onClick = onOpenOverlayPermission,
-                    )
-                }
-                item {
-                    ArrowPreference(
-                        title = strings.keepRunningTitle,
-                        summary = if (ignoringBattery) strings.keepRunningAllowed else strings.keepRunningTap,
-                        onClick = onOpenBatteryOptimization,
-                    )
-                }
-            }
-        }
-
-        item {
-            Coui17SectionHeader(title = "Language & Guide")
-            Coui17GroupedCard(config = config) {
-                OverlayDropdownPreference(
-                    items = listOf("System Default", "English", "Bahasa Melayu"),
-                    selectedIndex = config.languageMode.coerceIn(0, 2),
-                    title = strings.languageTitle,
-                    summary = strings.languageSummary,
-                    onSelectedIndexChange = { idx ->
-                        onUpdateConfig { it.copy(languageMode = idx) }
-                    },
-                )
-                Coui17Hairline(config = config)
-                ArrowPreference(
-                    title = strings.replayTutorial,
-                    summary = strings.replayTutorialSummary,
-                    onClick = onReplayTutorial,
-                )
-                Coui17Hairline(config = config)
-                ArrowPreference(
-                    title = if (strings.isBm) "Laporan & Log Ralat" else "Bug Report & Logs",
-                    summary = if (strings.isBm) {
-                        "Lihat log sistem dan eksport .TXT / .JSON"
-                    } else {
-                        "Inspect live diagnostics & export .TXT / .JSON report"
-                    },
-                    onClick = { showBugReportDialog = true },
-                )
-            }
-        }
-
-        item {
-            PreferenceCategory(title = "System Reactions")
-            CardListGroup {
-                item {
-                    SwitchPreference(
-                        checked = config.reactionsMaster,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(reactionsMaster = v) } },
-                        title = "Enable System Reactions",
-                        summary = "Chibis react live to phone events",
-                    )
-                }
-                if (config.reactionsMaster) {
-                    item {
-                        SwitchPreference(
-                            checked = config.reactMusic,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactMusic = v) } },
-                            title = "Music / Media Playback",
-                            summary = "Dance with ♪ when music plays",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactSilent,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactSilent = v) } },
-                            title = "Silent / Vibrate Mode",
-                            summary = "Go quiet & pause chatter in Silent Mode",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactAirplane,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactAirplane = v) } },
-                            title = "Airplane Mode",
-                            summary = "Playful takeoff & landing reactions",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactBattery,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactBattery = v) } },
-                            title = "Charging & Battery",
-                            summary = "React to charger, <=15% low, and 100% full",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactAudioDevice,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactAudioDevice = v) } },
-                            title = "Earphones & Bluetooth Audio",
-                            summary = "React when headphones or BT audio connect",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactNetwork,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactNetwork = v) } },
-                            title = "Wi-Fi / Network Status",
-                            summary = "React when network drops or reconnects",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactTorch,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactTorch = v) } },
-                            title = "Flashlight / Torch",
-                            summary = "React when camera flashlight turns on",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactTheme,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactTheme = v) } },
-                            title = "Dark / Light Mode",
-                            summary = "React when system theme switches",
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.reactSocialMedia,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(reactSocialMedia = v) } },
-                            title = if (strings.isBm) "Peringatan Media Sosial" else "Social Media Reminders",
-                            summary = if (strings.isBm) {
-                                "Peringatan mesra selepas 15 minit di TikTok, IG, YT, X"
-                            } else {
-                                "Friendly break reminders in TikTok, IG, YT, X (15m cooldown)"
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            PreferenceCategory(title = "Monet & Theme")
-            CardListGroup {
-                item {
-                    SwitchPreference(
-                        checked = config.monetEnabled,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(monetEnabled = v) } },
-                        title = "Monet Dynamic Theme",
-                        summary = "Extract palette from wallpaper or seed color",
-                    )
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = AppearanceModeLabels,
-                        selectedIndex = config.appearanceMode,
-                        title = "Appearance Mode",
-                        onSelectedIndexChange = { idx ->
-                            onUpdateConfig { it.copy(appearanceMode = idx) }
-                        },
-                    )
-                }
-                if (config.monetEnabled) {
-                    item {
-                        OverlayDropdownPreference(
-                            items = styleNames,
-                            selectedIndex = config.monetStyleIndex,
-                            title = "Monet Palette Style",
-                            onSelectedIndexChange = { idx ->
-                                onUpdateConfig { it.copy(monetStyleIndex = idx) }
-                            },
-                        )
-                    }
-                    item {
-                        SwitchPreference(
-                            checked = config.monetSpec2025,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(monetSpec2025 = v) } },
-                            title = "Monet 2025 Color Spec",
-                            summary = "Use modern tonal color curves",
-                        )
-                    }
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = SeasonModeLabels,
-                        selectedIndex = config.seasonMode.coerceIn(0, SeasonModeLabels.lastIndex),
-                        title = "Season & Atmosphere",
-                        summary = "Canvas particle effect on the Stage screen",
-                        onSelectedIndexChange = { idx ->
-                            onUpdateConfig { it.copy(seasonMode = idx) }
-                        },
-                    )
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = AppIconOptions.map { it.label },
-                        selectedIndex = config.appIconIndex.coerceIn(0, AppIconOptions.lastIndex),
-                        title = "App Icon",
-                        summary = "Switch launcher icon style",
-                        onSelectedIndexChange = { idx ->
-                            onUpdateConfig { it.copy(appIconIndex = idx) }
-                            ChibiPrefs.applyAppIcon(context, idx)
-                        },
-                    )
-                }
-                item {
-                    ArrowPreference(
-                        title = "Pin Custom Photo Icon",
-                        summary = "Add a home screen shortcut using your own photo",
-                        onClick = onPinCustomIcon,
-                    )
-                }
-                item {
-                    ArrowPreference(
-                        title = "Custom Intro Icon",
-                        summary = if (config.introIconPath.isNotEmpty()) "Custom photo active • Tap to change" else "Pick custom photo for launch intro",
-                        onClick = onPickIntroIcon,
-                    )
-                }
-                if (config.introIconPath.isNotEmpty()) {
-                    item {
-                        ArrowPreference(
-                            title = "Reset Intro Icon",
-                            summary = "Restore default launch icon",
-                            onClick = onResetIntroIcon,
-                        )
-                    }
-                }
-            }
-            if (config.monetEnabled) {
-                Spacer(Modifier.height(10.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Monet Accent Seed",
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp,
-                                color = COUITheme.colorScheme.labelPrimary,
-                            )
-                            Text(
-                                text = SeedColors.getOrNull(config.seedColorIndex)?.first ?: "Wallpaper Dynamic",
-                                fontSize = 12.sp,
-                                color = COUITheme.colorScheme.labelSecondary,
-                            )
-                        }
-                        TextButton(
-                            text = "Wallpaper",
-                            onClick = { onUpdateConfig { it.copy(seedColorIndex = 0) } },
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                    ) {
-                        items(swatchColors.size) { idx ->
-                            val swatch = swatchColors[idx]
-                            val selected = config.seedColorIndex == idx
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(swatch)
-                                    .then(
-                                        if (selected) {
-                                            Modifier.border(2.5.dp, Color.White, CircleShape)
-                                        } else {
-                                            Modifier.border(1.dp, Color(0x33FFFFFF), CircleShape)
-                                        },
-                                    )
-                                    .clickable {
-                                        onUpdateConfig { it.copy(seedColorIndex = idx) }
-                                    },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            PreferenceCategory(title = "Chibi Behavior")
-            CardListGroup {
-                item {
-                    SwitchPreference(
-                        checked = config.walk,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(walk = v) } },
-                        title = "Walk & Hop",
-                        summary = "Explore shelves and hop across ledges",
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.sit,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(sit = v) } },
-                        title = "Sit on Edges",
-                        summary = "Dangle legs on widget & icon rows",
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.pat,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(pat = v) } },
-                        title = "Head Patting",
-                        summary = "Stroke head for hearts and tilt",
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.acts,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(acts = v) } },
-                        title = "Idle Café Acts",
-                        summary = "Play cute character animations automatically",
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.speech,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(speech = v) } },
-                        title = "Speech Bubbles",
-                        summary = "Show dialogue bubbles above chibis",
-                    )
-                }
-            }
-        }
-
-        item {
-            PreferenceCategory(title = "Performance & Renderer")
-            CardListGroup {
-                item {
-                    SwitchPreference(
-                        checked = config.lowPowerMode,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(lowPowerMode = v) } },
-                        title = if (strings.isBm) "Mod Jimat Bateri" else "Low Power Mode",
-                        summary = if (strings.isBm) {
-                            "Hadkan 12–24 FPS, resolusi 0.7x & matikan partikel"
-                        } else {
-                            "Cap 12–24 FPS, 0.7x dynamic res & disable stage particles"
-                        },
-                    )
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = RenderQualityLabels,
-                        selectedIndex = config.renderQuality,
-                        title = "Render Quality",
-                        summary = "Use Eco or Balanced to stay cool & smooth",
-                        onSelectedIndexChange = { idx ->
-                            onUpdateConfig { it.copy(renderQuality = idx) }
-                        },
-                    )
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = fpsOptions,
-                        selectedIndex = fpsIndex,
-                        title = "Idle Frame Rate",
-                        summary = "Sleeps between frames to save battery & heat",
-                        onSelectedIndexChange = { idx ->
-                            val fps = when (idx) {
-                                0 -> 15
-                                1 -> 24
-                                2 -> 30
-                                else -> 60
-                            }
-                            onUpdateConfig { it.copy(idleFps = fps) }
-                        },
-                    )
-                }
-                item {
-                    SliderPreference(
-                        value = config.sizeDp.toFloat(),
-                        onValueChange = { v -> onUpdateConfig { it.copy(sizeDp = v.roundToInt()) } },
-                        title = "Chibi Size",
-                        summary = "Consistent visual height for all models",
-                        valueText = "${config.sizeDp} dp",
-                        valueRange = 80f..170f,
-                    )
-                }
-                item {
-                    SliderPreference(
-                        value = config.characterOpacityPct.toFloat(),
-                        onValueChange = { v -> onUpdateConfig { it.copy(characterOpacityPct = v.roundToInt()) } },
-                        title = if (strings.isBm) "Kelegapan Watak" else "Character Opacity",
-                        summary = "Fade overlay chibis live without restarting",
-                        valueText = "${config.characterOpacityPct}%",
-                        valueRange = 20f..100f,
-                    )
-                }
-                item {
-                    SliderPreference(
-                        value = config.sitDepthPct.toFloat(),
-                        onValueChange = { v -> onUpdateConfig { it.copy(sitDepthPct = v.roundToInt()) } },
-                        title = "Sit Edge Offset",
-                        summary = "Dip depth when sitting on a row",
-                        valueText = "${config.sitDepthPct}%",
-                        valueRange = 0f..60f,
-                    )
-                }
-                item {
-                    SwitchPreference(
-                        checked = config.unlitCel,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(unlitCel = v) } },
-                        title = "Game Cel Look (Unlit)",
-                        summary = "Flat anime colors without harsh shadows",
-                    )
-                }
-                item {
-                    OverlayDropdownPreference(
-                        items = soundOptions,
-                        selectedIndex = config.soundMode,
-                        title = "Chibi Audio",
-                        onSelectedIndexChange = { idx ->
-                            onUpdateConfig { it.copy(soundMode = idx) }
-                        },
-                    )
-                }
-                item {
-                    ArrowPreference(
-                        title = "Software Update",
-                        summary = "Current v${RepoHelper.APP_VERSION_NAME} • Check GitHub Releases",
-                        onClick = onOpenSoftwareUpdate,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun AboutTab(
     innerPadding: PaddingValues,
     scrollModifier: Modifier,
@@ -1860,7 +1217,9 @@ private fun AboutTab(
     onUpdateConfig: ((ChibiConfig) -> ChibiConfig) -> Unit,
     onPickBanner: () -> Unit,
     onPickAvatar: () -> Unit,
+    onPickProfileBg: () -> Unit,
     onResetAvatar: () -> Unit,
+    onResetProfileBg: () -> Unit,
     onResetBanner: () -> Unit,
     onOpenSoftwareUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -1906,6 +1265,62 @@ private fun AboutTab(
             }
         } else {
             null
+        }
+    }
+    val profileBgBitmap = remember(config.profileBgPath, config.profileBgVersion) {
+        val f = config.profileBgPath.takeIf { it.isNotEmpty() }?.let(::File)
+        if (f != null && f.isFile) {
+            try {
+                BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+    }
+    var gyroTiltX by remember { mutableFloatStateOf(0f) }
+    var gyroTiltY by remember { mutableFloatStateOf(0f) }
+    DisposableEffect(config.profileGyroTiltEnabled) {
+        if (!config.profileGyroTiltEnabled) {
+            gyroTiltX = 0f
+            gyroTiltY = 0f
+            onDispose { }
+        } else {
+            val sm = context.getSystemService(android.content.Context.SENSOR_SERVICE) as? SensorManager
+            val rotSensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            val rotMat = FloatArray(9)
+            val ori = FloatArray(3)
+            var basePitch: Float? = null
+            var baseRoll: Float? = null
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent?) {
+                    val e = event ?: return
+                    if (e.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+                        SensorManager.getRotationMatrixFromVector(rotMat, e.values)
+                        SensorManager.getOrientation(rotMat, ori)
+                        val pitch = Math.toDegrees(ori[1].toDouble()).toFloat()
+                        val roll = Math.toDegrees(ori[2].toDouble()).toFloat()
+                        if (basePitch == null) basePitch = pitch
+                        if (baseRoll == null) baseRoll = roll
+                        val targetX = (-(pitch - (basePitch ?: pitch))).coerceIn(-10f, 10f)
+                        val targetY = ((roll - (baseRoll ?: roll))).coerceIn(-10f, 10f)
+                        gyroTiltX += (targetX - gyroTiltX) * 0.18f
+                        gyroTiltY += (targetY - gyroTiltY) * 0.18f
+                    } else if (e.sensor.type == Sensor.TYPE_GYROSCOPE) {
+                        gyroTiltX = (gyroTiltX * 0.92f + e.values[0] * 3.5f).coerceIn(-10f, 10f)
+                        gyroTiltY = (gyroTiltY * 0.92f + e.values[1] * 3.5f).coerceIn(-10f, 10f)
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            }
+            if (sm != null && rotSensor != null) {
+                sm.registerListener(listener, rotSensor, SensorManager.SENSOR_DELAY_GAME)
+            }
+            onDispose {
+                sm?.unregisterListener(listener)
+            }
         }
     }
     val enabledCount = models.count { it.enabled }
@@ -2030,6 +1445,22 @@ private fun AboutTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TextButton(
+                            text = if (strings.isBm) "Tukar Latar" else "Change Background",
+                            onClick = onPickProfileBg,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (profileBgBitmap != null) {
+                            TextButton(
+                                text = "Reset",
+                                onClick = onResetProfileBg,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
                             text = if (strings.isBm) "Batal" else "Cancel",
                             onClick = { showEditProfile = false },
                             modifier = Modifier.weight(1f),
@@ -2088,21 +1519,40 @@ private fun AboutTab(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(330.dp)
                     .graphicsLayer {
-                        rotationY = heroRotation
+                        rotationX = if (config.profileGyroTiltEnabled) gyroTiltX else 0f
+                        rotationY = heroRotation + (if (config.profileGyroTiltEnabled) gyroTiltY else 0f)
                         cameraDistance = 12f * density
                     }
                     .then(flipBlurMod),
             ) {
                 if (heroRotation <= 90f) {
-                    // Front Face: Mochy Music-Style Profile Card
+                    // Front Face: Mochy Music-Style Profile Card (fixed 330dp height)
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .fillMaxSize()
                             .clip(RoundedCornerShape(26.dp))
                             .background(if (dark) Color(0xFF0E0E13) else couiCardSurface(config))
                             .border(1.dp, couiGlassBorderBrush(dark), RoundedCornerShape(26.dp)),
                     ) {
+                        if (profileBgBitmap != null) {
+                            Image(
+                                bitmap = profileBgBitmap,
+                                contentDescription = "Profile Background",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.matchParentSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(Color(0x99000000), Color(0xCC000000)),
+                                        ),
+                                    ),
+                            )
+                        }
                         Canvas(modifier = Modifier.matchParentSize()) {
                             val step = 18.dp.toPx()
                             val dotColor = if (dark) Color(0x16FFFFFF) else Color(0x12000000)
@@ -2304,18 +1754,17 @@ private fun AboutTab(
                         }
                     }
                 } else {
-                    // Back Face: About Banner Card (pre-rotated 180° so text isn't mirrored)
+                    // Back Face: About Banner Card (pre-rotated 180° inside fixed 330dp height)
                     Card(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .fillMaxSize()
                             .graphicsLayer { rotationY = 180f },
                         cornerRadius = 26.dp,
                         insideMargin = PaddingValues(0.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(290.dp)
+                                .fillMaxSize()
                                 .clickable { heroFlipped = false },
                         ) {
                             if (bannerBitmap != null) {
@@ -2640,13 +2089,6 @@ private fun AboutTab(
                         )
                     }
                 }
-                item {
-                    ArrowPreference(
-                        title = "Software Update",
-                        summary = "Current v${RepoHelper.APP_VERSION_NAME} • Check GitHub Releases",
-                        onClick = onOpenSoftwareUpdate,
-                    )
-                }
             }
         }
     }
@@ -2685,5 +2127,150 @@ private fun AboutSpecTile(
             overflow = TextOverflow.Ellipsis,
             color = COUITheme.colorScheme.labelSecondary,
         )
+    }
+}
+
+@Composable
+private fun CollapsibleSectionHeader(
+    title: String,
+    countBadge: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220),
+        label = "sec_chev",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onToggle() }
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title.uppercase(),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = COUITheme.colorScheme.primary,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(COUITheme.colorScheme.primary.copy(alpha = 0.14f))
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = countBadge,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = COUITheme.colorScheme.primary,
+                )
+            }
+            Text(
+                text = "⌄",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = COUITheme.colorScheme.labelSecondary,
+                modifier = Modifier.graphicsLayer { rotationZ = chevronRot },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TwoColToggleTile(
+    icon: String,
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    val primary = COUITheme.colorScheme.primary
+    val bg = if (checked) primary.copy(alpha = 0.22f) else Color(0x1CFFFFFF)
+    val borderCol = if (checked) primary.copy(alpha = 0.6f) else Color(0x22FFFFFF)
+    Row(
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(bg)
+            .border(1.dp, borderCol, RoundedCornerShape(20.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(!checked)
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(text = icon, fontSize = 18.sp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 12.5.sp,
+                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                color = COUITheme.colorScheme.labelPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (checked) "ON" else "OFF",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (checked) primary else COUITheme.colorScheme.labelSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactActionTile(
+    icon: String,
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val primary = COUITheme.colorScheme.primary
+    val bg = if (active) primary.copy(alpha = 0.16f) else Color(0x18FFFFFF)
+    val borderCol = if (active) primary.copy(alpha = 0.45f) else Color(0x20FFFFFF)
+    Row(
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg)
+            .border(1.dp, borderCol, RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = icon, fontSize = 17.sp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = COUITheme.colorScheme.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                fontSize = 10.5.sp,
+                color = if (active) primary else COUITheme.colorScheme.labelSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

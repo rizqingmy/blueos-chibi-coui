@@ -275,6 +275,8 @@ object AppLogger {
         sb.appendLine("App Version       : v${summary.appVersion} (Build ${summary.buildCode})")
         sb.appendLine("Overlay Enabled   : ${summary.overlayEnabled} (Permission: ${summary.overlayPermissionGranted})")
         sb.appendLine("Accessibility IME : ${summary.accessibilityEnabled} (Connected: ${ImeStateBridge.isServiceConnected})")
+        sb.appendLine("Graphics Backend  : ${com.rizqing.blueoschibi.overlay.ChibiOverlayService.activeGraphicsBackend}")
+        sb.appendLine("IME Source        : ${ImeStateBridge.lastSource}")
         sb.appendLine("Keyboard Lift     : ${cfg.keyboardLift} (Bottom Safe Margin: ${cfg.bottomSafeMarginDp} dp)")
         sb.appendLine("Active Chibis     : ${if (summary.activeChibis.isEmpty()) "None" else summary.activeChibis.joinToString(", ")}")
         sb.appendLine("----------------------------------------------------")
@@ -309,6 +311,8 @@ object AppLogger {
             put("overlayPermissionGranted", summary.overlayPermissionGranted)
             put("accessibilityEnabled", summary.accessibilityEnabled)
             put("accessibilityConnected", ImeStateBridge.isServiceConnected)
+            put("graphicsBackend", com.rizqing.blueoschibi.overlay.ChibiOverlayService.activeGraphicsBackend)
+            put("imeSource", ImeStateBridge.lastSource)
         }
         root.put("deviceInfo", dev)
 

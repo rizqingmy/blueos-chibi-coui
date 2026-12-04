@@ -114,16 +114,17 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 return
             }
             Choreographer.getInstance().postFrameCallback(this)
-            val lowPower = cfg.lowPowerMode || (powerMgr?.isPowerSaveMode == true)
+            val lowPower = cfg.lowPowerMode
             val busy = press?.taken == true || chibis.any { it.busy() }
             val capFps = when {
                 lowPower -> if (busy) 24 else 12
-                cfg.renderQuality == 0 -> if (busy) 30 else min(cfg.idleFps, 18)
-                cfg.renderQuality == 1 -> if (busy) 60 else min(cfg.idleFps, 20)
-                else -> if (busy) 60 else min(cfg.idleFps, 24)
+                cfg.renderQuality == 0 -> if (busy) 30 else min(cfg.idleFps, 24)
+                else -> if (busy) 60 else cfg.idleFps
             }.coerceAtLeast(10)
-            val minIntervalNanos = (1_000_000_000L / capFps) - 1_500_000L
-            if (lastDrawNanos != 0L && nanos - lastDrawNanos < minIntervalNanos) return
+            if (capFps < 58) {
+                val minIntervalNanos = (1_000_000_000L / capFps) - 1_500_000L
+                if (lastDrawNanos != 0L && nanos - lastDrawNanos < minIntervalNanos) return
+            }
             val dt = if (lastFrameNanos == 0L) {
                 0.016f
             } else {
@@ -237,16 +238,23 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
     fun triggerReaction(kind: String) {
         if (chibis.isEmpty()) return
+        com.rizqing.blueoschibi.data.AppLogger.i("REACTION", "Stage preview reaction=$kind")
         val emo = when (kind) {
             "music_on" -> ChibiFxView.EMOTE_NOTE
             "silent_on", "battery_low", "net_lost" -> ChibiFxView.EMOTE_SWEAT
             "airplane_on", "torch_on" -> ChibiFxView.EMOTE_WOW
+            "charge_on", "battery_target" -> ChibiFxView.EMOTE_SPARK
+            "charge_off" -> ChibiFxView.EMOTE_BATTERY
+            "rec_audio" -> ChibiFxView.EMOTE_MIC
+            "rec_screen" -> ChibiFxView.EMOTE_REC
+            "shake" -> ChibiFxView.EMOTE_DIZZY
+            "timer_tick", "timer_done", "alarm_ring" -> ChibiFxView.EMOTE_ALARM
             else -> ChibiFxView.EMOTE_HEART
         }
         chibis.forEachIndexed { idx, c ->
             when (kind) {
-                "music_on" -> c.dance()
-                "airplane_on", "charge_on", "battery_full" -> c.forceHop()
+                "music_on", "rec_screen" -> c.dance()
+                "airplane_on", "charge_on", "charge_off", "battery_full", "battery_target", "shake", "timer_done", "alarm_ring" -> c.forceHop()
                 else -> c.gifted(emo)
             }
             if (idx == 0 && cfg.speech) {
@@ -1031,7 +1039,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
         }
 
         fun applyQuality() {
-            val lowPower = cfg.lowPowerMode || (powerMgr?.isPowerSaveMode == true)
+            val lowPower = cfg.lowPowerMode
             val high = !lowPower && cfg.renderQuality >= 2
             view.antiAliasing = com.google.android.filament.View.AntiAliasing.NONE
             view.dynamicResolutionOptions = view.dynamicResolutionOptions.apply {
@@ -1074,6 +1082,7 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
 
         fun unload(m: ChibiGlbHelper.Model) {
             scene.removeEntities(m.asset.entities)
+            m.destroyWrapper()
             loader.destroyAsset(m.asset)
         }
 

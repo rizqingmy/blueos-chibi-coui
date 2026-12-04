@@ -144,7 +144,7 @@ fun BugReportLogDialog(
                 )
                 SummaryLine(
                     "Status",
-                    "Overlay=${if (summary.overlayEnabled) "ON" else "OFF"} (Perm=${summary.overlayPermissionGranted}) • A11y=${summary.accessibilityEnabled}",
+                    "Backend=${com.rizqing.blueoschibi.overlay.ChibiOverlayService.activeGraphicsBackend} • Overlay=${if (summary.overlayEnabled) "ON" else "OFF"} • A11y=${summary.accessibilityEnabled}",
                 )
             }
 

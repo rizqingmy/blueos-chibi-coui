@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.Looper
 import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
@@ -37,11 +38,12 @@ class ChibiFxView(context: Context) : View(context) {
         textSize = 12.5f * context.resources.displayMetrics.scaledDensity
     }
 
-    private class Emote(val kind: Int, val at: Long, val pos: () -> Pair<Float, Float>)
+    private class Emote(val kind: Int, val at: Long, val owner: Any?, val pos: () -> Pair<Float, Float>)
     private class Speech(
         val layout: StaticLayout,
         val at: Long,
         val until: Long,
+        val owner: Any?,
         val pos: () -> Pair<Float, Float>,
     )
 
@@ -71,14 +73,30 @@ class ChibiFxView(context: Context) : View(context) {
         isFocusable = false
     }
 
-    fun emote(kind: Int, pos: () -> Pair<Float, Float>) {
-        emotes += Emote(kind, SystemClock.uptimeMillis(), pos)
+    fun emote(kind: Int, owner: Any? = null, pos: () -> Pair<Float, Float>) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { emote(kind, owner, pos) }
+            return
+        }
+        if (owner != null) {
+            emotes.removeAll { it.owner === owner }
+        }
+        emotes += Emote(kind, SystemClock.uptimeMillis(), owner, pos)
         invalidate()
     }
 
-    fun speak(text: String, force: Boolean = false, pos: () -> Pair<Float, Float>) {
+    fun speak(text: String, force: Boolean = false, owner: Any? = null, pos: () -> Pair<Float, Float>) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { speak(text, force, owner, pos) }
+            return
+        }
         val now = SystemClock.uptimeMillis()
-        if (!force && now - lastSpeakAt < 2500L && speech.any { it.pos === pos }) {
+        val (nx, ny) = pos()
+        if (!force && now - lastSpeakAt < 1800L && speech.any {
+                (owner != null && it.owner === owner) ||
+                    (kotlin.math.abs(it.pos().first - nx) < 18f && kotlin.math.abs(it.pos().second - ny) < 18f)
+            }
+        ) {
             return
         }
         lastSpeakAt = now
@@ -93,13 +111,20 @@ class ChibiFxView(context: Context) : View(context) {
             .setMaxLines(3)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
-        // Strictly limit each chibi to ONE active speech bubble at a time
-        speech.removeAll { it.pos === pos }
-        speech += Speech(layout, now, now + (2200L + 55L * text.length).coerceAtMost(6500L), pos)
+        // Strictly enforce 1 bubble per chibi (cancel/replace previous bubble immediately)
+        speech.removeAll {
+            (owner != null && it.owner === owner) ||
+                (kotlin.math.abs(it.pos().first - nx) < 20f && kotlin.math.abs(it.pos().second - ny) < 20f)
+        }
+        speech += Speech(layout, now, now + (2200L + 55L * text.length).coerceAtMost(6500L), owner, pos)
         invalidate()
     }
 
     fun hand(x: Float, y: Float) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { hand(x, y) }
+            return
+        }
         handX = x
         handY = y
         invalidate()
@@ -113,12 +138,18 @@ class ChibiFxView(context: Context) : View(context) {
     }
 
     fun clearAll() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { clearAll() }
+            return
+        }
         emotes.clear()
         speech.clear()
         handX = -1f
         ghostKind = -1
         invalidate()
     }
+
+    fun hasActiveFx(): Boolean = emotes.isNotEmpty() || speech.isNotEmpty() || handX >= 0 || ghostKind >= 0
 
     fun step(now: Long) {
         emotes.removeAll { now - it.at > LIFE }
@@ -143,11 +174,24 @@ class ChibiFxView(context: Context) : View(context) {
             val k = min(1f, (now - e.at) / 350f)
             val s = (0.2f + 0.8f * (1 - (1 - k) * (1 - k))) * 20 * dp
             val a = if (now - e.at > LIFE - 300) ((LIFE - (now - e.at)) / 300f).coerceIn(0f, 1f) else 1f
-            // Offset emote to the top-right of the chibi's head so it never collides with centered speech bubbles
+            // Position emote cleanly ABOVE or BESIDE any active bubble with zero overlap
             val lx = x - originXDp
             val ly = y - originYDp
-            val ex = ((lx + 28f) * dp).coerceIn(s + 4f * dp, max(s + 4f * dp, width - s - 4f * dp))
-            val ey = ((ly - 6f) * dp).coerceAtLeast(s + 4f * dp)
+            var ex = ((lx + 28f) * dp).coerceIn(s + 4f * dp, max(s + 4f * dp, width - s - 4f * dp))
+            var ey = ((ly - 6f) * dp).coerceAtLeast(s + 4f * dp)
+            for (r in placedRects) {
+                if (ex + s > r.left - 4f * dp && ex - s < r.right + 4f * dp &&
+                    ey + s > r.top - 4f * dp && ey - s < r.bottom + 4f * dp
+                ) {
+                    val besideX = r.right + s + 6f * dp
+                    if (besideX + s <= width - 4f * dp) {
+                        ex = besideX
+                        ey = ((r.top + r.bottom) * 0.5f).coerceAtLeast(s + 4f * dp)
+                    } else {
+                        ey = (r.top - s - 6f * dp).coerceAtLeast(s + 4f * dp)
+                    }
+                }
+            }
             drawEmote(c, e.kind, ex, ey, s, a)
         }
         if (handX >= 0) drawHand(c, handX * dp, (handY - 10) * dp, 24 * dp)
@@ -249,13 +293,60 @@ class ChibiFxView(context: Context) : View(context) {
                 path.addRoundRect(oval, 2.5f * u, 2.5f * u, Path.Direction.CW)
                 path.addCircle(cx, cy + 10 * u, 3 * u, Path.Direction.CW)
             }
-            else -> { // Sweat Drop
+            3 -> { // Sweat Drop
                 fill.color = 0xFF5EC8FF.toInt()
                 path.moveTo(cx, cy - 12 * u)
                 path.cubicTo(cx + 4 * u, cy - 6 * u, cx + 7 * u, cy - 2 * u, cx + 7 * u, cy + 2 * u)
                 path.cubicTo(cx + 7 * u, cy + 6 * u, cx + 4 * u, cy + 9 * u, cx, cy + 9 * u)
                 path.cubicTo(cx - 4 * u, cy + 9 * u, cx - 7 * u, cy + 6 * u, cx - 7 * u, cy + 2 * u)
                 path.cubicTo(cx - 7 * u, cy - 2 * u, cx - 4 * u, cy - 6 * u, cx, cy - 12 * u)
+            }
+            4 -> { // Lightning Spark
+                fill.color = 0xFFFFB703.toInt()
+                path.moveTo(cx + 2 * u, cy - 12 * u)
+                path.lineTo(cx - 7 * u, cy + 1 * u)
+                path.lineTo(cx - 1 * u, cy + 1 * u)
+                path.lineTo(cx - 3 * u, cy + 12 * u)
+                path.lineTo(cx + 7 * u, cy - 1 * u)
+                path.lineTo(cx + 1 * u, cy - 1 * u)
+                path.close()
+            }
+            5 -> { // Dizzy Star
+                fill.color = 0xFFA855F7.toInt()
+                for (i in 0 until 5) {
+                    val a1 = Math.toRadians((i * 72 - 90).toDouble())
+                    val a2 = Math.toRadians((i * 72 - 54).toDouble())
+                    val x1 = cx + (11 * u * kotlin.math.cos(a1)).toFloat()
+                    val y1 = cy + (11 * u * kotlin.math.sin(a1)).toFloat()
+                    val x2 = cx + (4.5f * u * kotlin.math.cos(a2)).toFloat()
+                    val y2 = cy + (4.5f * u * kotlin.math.sin(a2)).toFloat()
+                    if (i == 0) path.moveTo(x1, y1) else path.lineTo(x1, y1)
+                    path.lineTo(x2, y2)
+                }
+                path.close()
+            }
+            6 -> { // Mic
+                fill.color = 0xFF38BDF8.toInt()
+                oval.set(cx - 4.5f * u, cy - 11 * u, cx + 4.5f * u, cy + 3 * u)
+                path.addRoundRect(oval, 4.5f * u, 4.5f * u, Path.Direction.CW)
+                path.addRect(cx - 1.2f * u, cy + 3 * u, cx + 1.2f * u, cy + 10 * u, Path.Direction.CW)
+                path.addRect(cx - 5 * u, cy + 9 * u, cx + 5 * u, cy + 11.2f * u, Path.Direction.CW)
+            }
+            7 -> { // Screen Recording Dot
+                fill.color = 0xFFEF4444.toInt()
+                path.addCircle(cx, cy, 8.5f * u, Path.Direction.CW)
+            }
+            8 -> { // Alarm / Timer
+                fill.color = 0xFF10B981.toInt()
+                path.addCircle(cx, cy + 1 * u, 8.5f * u, Path.Direction.CW)
+                path.addCircle(cx - 7.5f * u, cy - 8 * u, 2.8f * u, Path.Direction.CW)
+                path.addCircle(cx + 7.5f * u, cy - 8 * u, 2.8f * u, Path.Direction.CW)
+            }
+            else -> { // Battery
+                fill.color = 0xFF22C55E.toInt()
+                path.addRect(cx - 3 * u, cy - 12 * u, cx + 3 * u, cy - 9.5f * u, Path.Direction.CW)
+                oval.set(cx - 6 * u, cy - 9.5f * u, cx + 6 * u, cy + 10.5f * u)
+                path.addRoundRect(oval, 2.5f * u, 2.5f * u, Path.Direction.CW)
             }
         }
         fill.alpha = al
@@ -287,6 +378,12 @@ class ChibiFxView(context: Context) : View(context) {
         const val EMOTE_NOTE = 1
         const val EMOTE_WOW = 2
         const val EMOTE_SWEAT = 3
+        const val EMOTE_SPARK = 4
+        const val EMOTE_DIZZY = 5
+        const val EMOTE_MIC = 6
+        const val EMOTE_REC = 7
+        const val EMOTE_ALARM = 8
+        const val EMOTE_BATTERY = 9
         private const val LIFE = 1800L
 
         fun drawGift(c: Canvas, kind: Int, cx: Float, cy: Float, size: Float, p: Paint, path: Path) {

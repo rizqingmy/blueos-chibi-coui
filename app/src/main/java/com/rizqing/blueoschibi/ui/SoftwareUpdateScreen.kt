@@ -2,6 +2,7 @@ package com.rizqing.blueoschibi.ui
 
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -13,6 +14,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,10 +51,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.rizqing.blueoschibi.BuildConfig
 import com.rizqing.blueoschibi.R
 import com.rizqing.blueoschibi.data.ChibiConfig
@@ -106,6 +114,17 @@ fun SoftwareUpdateScreen(
     var downloading by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var showChangelogSheet by remember { mutableStateOf(false) }
+    val otaPrefs = remember { context.getSharedPreferences("ota_cache", android.content.Context.MODE_PRIVATE) }
+    var cachedTitle by remember {
+        mutableStateOf(otaPrefs.getString("title", "BA Companion v${BuildConfig.VERSION_NAME}") ?: "BA Companion")
+    }
+    var cachedNotes by remember {
+        mutableStateOf(
+            otaPrefs.getString("notes", "Check GitHub Releases at rizqingmy/blueos-chibi-coui for full release notes.")
+                ?: "Check GitHub Releases at rizqingmy/blueos-chibi-coui for full release notes.",
+        )
+    }
 
     val runCheck: () -> Unit = {
         if (!checking && !downloading) {
@@ -116,7 +135,12 @@ fun SoftwareUpdateScreen(
                     .onSuccess { rel ->
                         release = rel
                         errorMsg = null
-                        if (rel != null) RepoHelper.notifyUpdateIfNew(context, rel)
+                        if (rel != null) {
+                            cachedTitle = "${rel.title} (${rel.tagName})"
+                            cachedNotes = rel.notes.ifBlank { "Bug fixes and stability improvements." }
+                            otaPrefs.edit().putString("title", cachedTitle).putString("notes", cachedNotes).apply()
+                            RepoHelper.notifyUpdateIfNew(context, rel)
+                        }
                     }
                     .onFailure { err ->
                         errorMsg = err.message ?: "Unable to reach GitHub"
@@ -361,8 +385,8 @@ fun SoftwareUpdateScreen(
             Coui17GroupedCard(config = config) {
                 ArrowPreference(
                     title = "Installed Version",
-                    summary = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                    onClick = {},
+                    summary = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • Tap for notes",
+                    onClick = { showChangelogSheet = true },
                 )
                 Coui17Hairline(config = config)
                 ArrowPreference(
@@ -373,9 +397,100 @@ fun SoftwareUpdateScreen(
                 Coui17Hairline(config = config)
                 ArrowPreference(
                     title = "Last Updated",
-                    summary = lastUpdatedText,
-                    onClick = {},
+                    summary = "$lastUpdatedText • Tap for changelog",
+                    onClick = { showChangelogSheet = true },
                 )
+            }
+
+            if (showChangelogSheet) {
+                val formattedNotes = remember(cachedNotes, release) {
+                    val raw = release?.notes?.takeIf { it.isNotBlank() } ?: cachedNotes
+                    raw.replace(Regex("(?m)^#{1,6}\\s*"), "• ")
+                        .replace("**", "")
+                        .replace("__", "")
+                        .trim()
+                }
+                Dialog(
+                    onDismissRequest = { showChangelogSheet = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                ) {
+                    val view = LocalView.current
+                    SideEffect {
+                        val win = (view.parent as? DialogWindowProvider)?.window
+                        if (win != null) {
+                            win.setDimAmount(0.6f)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                                win.attributes = win.attributes.apply { blurBehindRadius = 40 }
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(Color(0xEB14141A))
+                            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(26.dp))
+                            .padding(20.dp),
+                    ) {
+                        Text(
+                            text = release?.let { "${it.title} (${it.tagName})" } ?: cachedTitle,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Installed: v${BuildConfig.VERSION_NAME} • Updated $lastUpdatedText",
+                            fontSize = 11.5.sp,
+                            color = Color(0xFFA8B0C2),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = formattedNotes,
+                                fontSize = 13.sp,
+                                color = Color(0xFFE7EAF2),
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0x24FFFFFF))
+                                    .clickable {
+                                        onOpenUrl("https://github.com/rizqingmy/blueos-chibi-coui/releases")
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("GitHub Releases", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF3E7BFA))
+                                    .clickable { showChangelogSheet = false }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("Done", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
+                        }
+                    }
+                }
             }
 
             if (updateAvailable && rel != null) {
