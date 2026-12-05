@@ -41,6 +41,7 @@ data class ChibiConfig(
     val gridRows: Int = 5,
     val touchAreaPct: Int = 85,
     val touchLocked: Boolean = false,
+    val touchSafeOpacityCap: Boolean = true,
     val keyboardLift: Boolean = true,
     val keyboardOffsetDp: Int = 0, // Manual fallback height (0 = auto only)
     val userName: String = "Sensei",
@@ -342,6 +343,7 @@ object ChibiPrefs {
             gridRows = p.getInt("grid_rows", 5).coerceIn(3, 7),
             touchAreaPct = p.getInt("touch_area_pct", 85).coerceIn(55, 130),
             touchLocked = p.getBoolean("touch_locked", false),
+            touchSafeOpacityCap = p.getBoolean("touch_safe_opacity_cap", true),
             keyboardLift = p.getBoolean("keyboard_lift", true),
             keyboardOffsetDp = p.getInt("keyboard_offset_dp", 0).coerceIn(0, 360),
             userName = (p.getString("user_name", "Sensei") ?: "Sensei").ifBlank { "Sensei" },
@@ -414,6 +416,7 @@ object ChibiPrefs {
             .putInt("grid_rows", next.gridRows)
             .putInt("touch_area_pct", next.touchAreaPct)
             .putBoolean("touch_locked", next.touchLocked)
+            .putBoolean("touch_safe_opacity_cap", next.touchSafeOpacityCap)
             .putBoolean("keyboard_lift", next.keyboardLift)
             .putInt("keyboard_offset_dp", next.keyboardOffsetDp)
             .putString("user_name", next.userName.ifBlank { "Sensei" })

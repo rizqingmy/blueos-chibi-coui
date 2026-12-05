@@ -506,7 +506,8 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 if (p.taken) {
                     if (p.patting) {
                         target.stroke(x)
-                        fx.hand(x, y)
+                        val (ax, ay) = target.speechAnchor()
+                        fx.touchPulse(ax, ay)
                     } else if (p.held) {
                         target.drag(x, y)
                     }
@@ -518,7 +519,8 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                     p.taken = true
                     p.patting = true
                     target.stroke(x)
-                    fx.hand(x, y)
+                    val (ax, ay) = target.speechAnchor()
+                    fx.touchPulse(ax, ay, force = true)
                     return true
                 }
                 if (moved > max(14f, slop)) {
@@ -546,7 +548,6 @@ class ChibiStageView(context: Context) : FrameLayout(context) {
                 }
                 if (p.patting) {
                     target.endPat()
-                    fx.hand(-1f, -1f)
                     return true
                 }
                 if (p.held) {

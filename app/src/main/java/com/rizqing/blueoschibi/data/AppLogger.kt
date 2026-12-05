@@ -235,19 +235,42 @@ object AppLogger {
         }
     }
 
+    fun refresh() {
+        synchronized(lock) {
+            _entriesFlow.value = ringBuffer.toList()
+        }
+    }
+
+    fun buildTouchDiagnostics(ctx: Context): TouchDiagnostics {
+        val cfg = ChibiPrefs.load(ctx)
+        val maxObscuring = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ctx.getSystemService(android.hardware.input.InputManager::class.java)
+                ?.maximumObscuringOpacityForTouch ?: 0.8f
+        } else {
+            1.0f
+        }
+        return TouchDiagnostics(
+            androidApi = Build.VERSION.SDK_INT,
+            maximumObscuringOpacityForTouch = maxObscuring,
+            currentOverlayAlpha = com.rizqing.blueoschibi.overlay.ChibiOverlayService.lastAppliedOverlayAlpha,
+            lockTouchThrough = cfg.touchLocked,
+        )
+    }
+
+    data class TouchDiagnostics(
+        val androidApi: Int,
+        val maximumObscuringOpacityForTouch: Float,
+        val currentOverlayAlpha: Float,
+        val lockTouchThrough: Boolean,
+    )
+
     fun buildDeviceSummary(ctx: Context): DeviceSummary {
         val cfg = ChibiPrefs.load(ctx)
         val active = ChibiPrefs.listModels(ctx)
             .filter { it.enabled }
             .take(ChibiPrefs.MAX_ACTIVE_CHIBIS)
             .map { "${it.displayName} (${it.id})" }
-        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
-        val model = Build.MODEL.orEmpty().trim()
-        val deviceModel = if (model.startsWith(manufacturer, ignoreCase = true)) {
-            model
-        } else {
-            "$manufacturer $model".trim()
-        }
+        val deviceModel = DeviceNameResolver.getMarketingName(ctx)
         return DeviceSummary(
             deviceModel = deviceModel,
             androidVersion = Build.VERSION.RELEASE ?: "Unknown",
@@ -263,6 +286,7 @@ object AppLogger {
 
     fun formatTxtReport(ctx: Context): String {
         val summary = buildDeviceSummary(ctx)
+        val touchDiag = buildTouchDiagnostics(ctx)
         val cfg = ChibiPrefs.load(ctx)
         val logs = entries()
         val sb = StringBuilder()
@@ -270,7 +294,7 @@ object AppLogger {
         sb.appendLine("BA Companion Diagnostic & Bug Report")
         sb.appendLine("Generated: ${fullTimeFormat.get()?.format(Date())}")
         sb.appendLine("====================================================")
-        sb.appendLine("Device Model      : ${summary.deviceModel}")
+        sb.appendLine("Device Model      : ${summary.deviceModel} (${Build.MODEL})")
         sb.appendLine("Android Version   : Android ${summary.androidVersion} (API ${summary.sdkInt})")
         sb.appendLine("App Version       : v${summary.appVersion} (Build ${summary.buildCode})")
         sb.appendLine("Overlay Enabled   : ${summary.overlayEnabled} (Permission: ${summary.overlayPermissionGranted})")
@@ -279,6 +303,12 @@ object AppLogger {
         sb.appendLine("IME Source        : ${ImeStateBridge.lastSource}")
         sb.appendLine("Keyboard Lift     : ${cfg.keyboardLift} (Bottom Safe Margin: ${cfg.bottomSafeMarginDp} dp)")
         sb.appendLine("Active Chibis     : ${if (summary.activeChibis.isEmpty()) "None" else summary.activeChibis.joinToString(", ")}")
+        sb.appendLine("----------------------------------------------------")
+        sb.appendLine("Touch Diagnostics:")
+        sb.appendLine("  Android API                    : ${touchDiag.androidApi}")
+        sb.appendLine("  maximumObscuringOpacityForTouch: ${touchDiag.maximumObscuringOpacityForTouch}")
+        sb.appendLine("  Current Overlay Alpha          : ${touchDiag.currentOverlayAlpha}")
+        sb.appendLine("  Lock Touch-Through             : ${touchDiag.lockTouchThrough}")
         sb.appendLine("----------------------------------------------------")
         sb.appendLine("Logs (${logs.size} entries):")
         sb.appendLine("----------------------------------------------------")
@@ -315,6 +345,15 @@ object AppLogger {
             put("imeSource", ImeStateBridge.lastSource)
         }
         root.put("deviceInfo", dev)
+
+        val touchDiag = buildTouchDiagnostics(ctx)
+        val touchDiagObj = JSONObject().apply {
+            put("androidApi", touchDiag.androidApi)
+            put("maximumObscuringOpacityForTouch", touchDiag.maximumObscuringOpacityForTouch.toDouble())
+            put("currentOverlayAlpha", touchDiag.currentOverlayAlpha.toDouble())
+            put("lockTouchThrough", touchDiag.lockTouchThrough)
+        }
+        root.put("touchDiagnostics", touchDiagObj)
 
         val settings = JSONObject().apply {
             put("overlayEnabled", cfg.overlayEnabled)

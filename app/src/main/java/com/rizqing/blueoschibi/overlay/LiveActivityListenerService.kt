@@ -47,17 +47,40 @@ class LiveActivityListenerService : NotificationListenerService() {
         val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val combined = "$title $text ${notif.category.orEmpty()} $pkg".lowercase()
 
+        // Inspect ColorOS Fluid Cloud & Samsung One UI 7/8 Now Bar Live Activity keys
+        val liveKeys = buildList {
+            if (extras != null) {
+                for (k in listOf("oplus_live_alert", "capsule", "android.ongoingActivity", "live_notification")) {
+                    if (extras.containsKey(k)) add(k)
+                }
+                for (k in extras.keySet()) {
+                    val kl = k.lowercase()
+                    if ((kl.contains("oplus_live") || kl.contains("capsule") || kl.contains("ongoingactivity") || kl.contains("live_notification")) && k !in this) {
+                        add(k)
+                    }
+                }
+            }
+        }
+        val hasLiveBadge = liveKeys.isNotEmpty()
+        val isClockPkg = pkg in CLOCK_PACKAGES
+        val isAudioRecPkg = pkg in AUDIO_RECORDER_PACKAGES
+        val isScreenRecPkg = pkg in SCREEN_RECORDER_PACKAGES
+
         val kind = when {
             notif.category == Notification.CATEGORY_ALARM ||
+                (isClockPkg && (combined.contains("alarm") || combined.contains("time's up") || combined.contains("finished") || combined.contains("ring") || combined.contains("snooze") || combined.contains("tamat") || combined.contains("penggera"))) ||
                 (combined.contains("alarm") && (combined.contains("ring") || combined.contains("snooze") || combined.contains("dismiss"))) ||
                 (combined.contains("timer") && (combined.contains("time's up") || combined.contains("done") || combined.contains("finished"))) ->
                 "alarm_ring"
             notif.category == Notification.CATEGORY_STOPWATCH ||
-                (isOngoing && usesChrono && (combined.contains("stopwatch") || combined.contains("jam randik") || combined.contains("timer") || pkg.contains("clock") || pkg.contains("alarmclock"))) ->
+                (isClockPkg && (isOngoing || usesChrono || hasLiveBadge || combined.contains("stopwatch") || combined.contains("timer") || combined.contains("jam randik") || combined.contains("pemasa"))) ||
+                ((isOngoing || usesChrono || hasLiveBadge) && (combined.contains("stopwatch") || combined.contains("jam randik") || combined.contains("timer") || combined.contains("pemasa"))) ->
                 "stopwatch_run"
-            isOngoing && (combined.contains("screen record") || combined.contains("screenrecorder") || pkg.contains("screenrecord")) ->
+            (isScreenRecPkg && (isOngoing || hasLiveBadge || combined.contains("record") || combined.contains("rakam") || combined.contains("capture"))) ||
+                ((isOngoing || hasLiveBadge) && (combined.contains("screen record") || combined.contains("screenrecorder") || pkg.contains("screenrecord"))) ->
                 "rec_screen"
-            isOngoing && (combined.contains("recording") || pkg.contains("soundrecorder") || pkg.contains("recorder")) ->
+            (isAudioRecPkg && (isOngoing || hasLiveBadge || combined.contains("record") || combined.contains("rakam") || combined.contains("voice"))) ||
+                ((isOngoing || hasLiveBadge) && (combined.contains("recording") || pkg.contains("soundrecorder") || pkg.contains("voicenote") || pkg.contains("recorder"))) ->
                 "rec_audio"
             else -> null
         } ?: return
@@ -71,7 +94,10 @@ class LiveActivityListenerService : NotificationListenerService() {
         if (now - prev < COOLDOWN_MS) return
         lastCategoryAt[kind] = now
 
-        AppLogger.i("REACTION", "LiveActivity detected: kind=$kind pkg=$pkg")
+        AppLogger.i(
+            "REACTION",
+            "LiveActivity detected: kind=$kind pkg=$pkg ongoing=$isOngoing chrono=$usesChrono liveKeys=${if (liveKeys.isEmpty()) "none" else liveKeys.joinToString(",")}",
+        )
         try {
             startService(
                 Intent(this, ChibiOverlayService::class.java).apply {
@@ -85,11 +111,33 @@ class LiveActivityListenerService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
-        activeKeys.remove(key)
+        if (activeKeys.remove(key)) {
+            AppLogger.i("REACTION", "LiveActivity ended: pkg=${sbn.packageName}")
+        }
     }
 
     companion object {
         private const val COOLDOWN_MS = 18_000L
+
+        private val CLOCK_PACKAGES = setOf(
+            "com.coloros.alarmclock",
+            "com.oneplus.deskclock",
+            "com.sec.android.app.clockpackage",
+            "com.google.android.deskclock",
+            "com.android.deskclock",
+        )
+
+        private val AUDIO_RECORDER_PACKAGES = setOf(
+            "com.oneplus.soundrecorder",
+            "com.coloros.soundrecorder",
+            "com.sec.android.app.voicenote",
+        )
+
+        private val SCREEN_RECORDER_PACKAGES = setOf(
+            "com.oplus.screenrecorder",
+            "com.coloros.screenrecorder",
+            "com.samsung.android.app.smartcapture",
+        )
 
         @Volatile
         var isConnected: Boolean = false

@@ -18,7 +18,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Emotes, patting hand, gift drag preview, and speech bubbles rendered over the 3D chibis.
+ * Emotes, soft glowing pat/touch ripples, gift drag preview, and speech bubbles rendered over 3D chibis.
  * Adapted from BlueOSChibiFx (https://github.com/m89wppy/BlueOS).
  */
 class ChibiFxView(context: Context) : View(context) {
@@ -39,6 +39,7 @@ class ChibiFxView(context: Context) : View(context) {
     }
 
     private class Emote(val kind: Int, val at: Long, val owner: Any?, val pos: () -> Pair<Float, Float>)
+    private class PatFx(val at: Long, val xDp: Float, val yDp: Float)
     private class Speech(
         val layout: StaticLayout,
         val at: Long,
@@ -59,10 +60,10 @@ class ChibiFxView(context: Context) : View(context) {
     }
 
     private val emotes = ArrayList<Emote>()
+    private val patFx = ArrayList<PatFx>()
     private val speech = ArrayList<Speech>()
     private var lastSpeakAt = 0L
-    private var handX = -1f
-    private var handY = -1f
+    private var lastPatFxAt = 0L
     private var ghostKind = -1
     private var ghostX = 0f
     private var ghostY = 0f
@@ -120,13 +121,16 @@ class ChibiFxView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun hand(x: Float, y: Float) {
+    fun touchPulse(xDp: Float, yDp: Float, force: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            post { hand(x, y) }
+            post { touchPulse(xDp, yDp, force) }
             return
         }
-        handX = x
-        handY = y
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastPatFxAt < 130L) return
+        lastPatFxAt = now
+        if (patFx.size >= 6) patFx.removeAt(0)
+        patFx += PatFx(now, xDp, yDp)
         invalidate()
     }
 
@@ -143,18 +147,19 @@ class ChibiFxView(context: Context) : View(context) {
             return
         }
         emotes.clear()
+        patFx.clear()
         speech.clear()
-        handX = -1f
         ghostKind = -1
         invalidate()
     }
 
-    fun hasActiveFx(): Boolean = emotes.isNotEmpty() || speech.isNotEmpty() || handX >= 0 || ghostKind >= 0
+    fun hasActiveFx(): Boolean = emotes.isNotEmpty() || patFx.isNotEmpty() || speech.isNotEmpty() || ghostKind >= 0
 
     fun step(now: Long) {
         emotes.removeAll { now - it.at > LIFE }
+        patFx.removeAll { now - it.at > PAT_FX_LIFE }
         speech.removeAll { now > it.until }
-        if (emotes.isNotEmpty() || speech.isNotEmpty() || handX >= 0 || ghostKind >= 0) {
+        if (emotes.isNotEmpty() || patFx.isNotEmpty() || speech.isNotEmpty() || ghostKind >= 0) {
             invalidate()
         }
     }
@@ -162,6 +167,7 @@ class ChibiFxView(context: Context) : View(context) {
     override fun onDraw(c: Canvas) {
         val now = SystemClock.uptimeMillis()
         emotes.removeAll { now - it.at > LIFE }
+        patFx.removeAll { now - it.at > PAT_FX_LIFE }
         speech.removeAll { now > it.until }
 
         placedRects.clear()
@@ -194,11 +200,13 @@ class ChibiFxView(context: Context) : View(context) {
             }
             drawEmote(c, e.kind, ex, ey, s, a)
         }
-        if (handX >= 0) drawHand(c, handX * dp, (handY - 10) * dp, 24 * dp)
+        for (i in 0 until patFx.size) {
+            drawPatPulse(c, patFx[i], now)
+        }
         if (ghostKind >= 0) {
             drawGift(c, ghostKind, ghostX * dp, ghostY * dp, 30 * dp, fill, path)
         }
-        if (emotes.isNotEmpty() || speech.isNotEmpty()) {
+        if (emotes.isNotEmpty() || patFx.isNotEmpty() || speech.isNotEmpty()) {
             postInvalidateOnAnimation()
         }
     }
@@ -353,24 +361,60 @@ class ChibiFxView(context: Context) : View(context) {
         c.drawPath(path, fill)
     }
 
-    private fun drawHand(c: Canvas, cx: Float, cy: Float, size: Float) {
-        val u = size / 24f
+    private fun drawPatPulse(c: Canvas, p: PatFx, now: Long) {
+        val t = ((now - p.at).toFloat() / PAT_FX_LIFE.toFloat()).coerceIn(0f, 1f)
+        val ease = 1f - (1f - t) * (1f - t)
+        val alpha = ((1f - t) * (1f - t)).coerceIn(0f, 1f)
+        if (alpha <= 0.01f) return
+
+        val cx = (p.xDp - originXDp) * dp
+        val cy = (p.yDp - originYDp - 14f * ease) * dp
+
+        // 1. Soft glowing aura
+        fill.style = Paint.Style.FILL
+        fill.color = 0xFFFF6BA3.toInt()
+        fill.alpha = (alpha * 0.24f * 255f).toInt()
+        c.drawCircle(cx, cy, (12f + 14f * ease) * dp, fill)
+
+        // 2. Subtle expanding touch ripple
+        line.color = 0xFFFFB3CF.toInt()
+        line.strokeWidth = 1.8f * dp
+        line.alpha = (alpha * 0.75f * 255f).toInt()
+        c.drawCircle(cx, cy, (7f + 21f * ease) * dp, line)
+
+        // 3. Soft glowing mini heart
+        val u = (0.55f + 0.45f * ease) * dp
         path.reset()
-        oval.set(cx - 9 * u, cy - 2 * u, cx + 9 * u, cy + 14 * u)
-        path.addRoundRect(oval, 7 * u, 7 * u, Path.Direction.CW)
-        for (i in 0 until 4) {
-            val fx = cx - 7.5f * u + i * 5 * u
-            oval.set(fx - 2.2f * u, cy - 12 * u + (if (i == 0 || i == 3) 3 * u else 0f), fx + 2.2f * u, cy + 2 * u)
-            path.addRoundRect(oval, 2.2f * u, 2.2f * u, Path.Direction.CW)
-        }
-        oval.set(cx + 7 * u, cy + 1 * u, cx + 15 * u, cy + 6 * u)
-        path.addRoundRect(oval, 2.5f * u, 2.5f * u, Path.Direction.CW)
-        fill.color = Color.WHITE
-        fill.alpha = 255
+        path.moveTo(cx, cy + 7f * u)
+        path.cubicTo(cx - 7f * u, cy + 3f * u, cx - 7f * u, cy - 5f * u, cx - 3.2f * u, cy - 5f * u)
+        path.cubicTo(cx - 1.4f * u, cy - 5f * u, cx, cy - 3.8f * u, cx, cy - 2.3f * u)
+        path.cubicTo(cx, cy - 3.8f * u, cx + 1.4f * u, cy - 5f * u, cx + 3.2f * u, cy - 5f * u)
+        path.cubicTo(cx + 7f * u, cy - 5f * u, cx + 7f * u, cy + 3f * u, cx, cy + 7f * u)
+        fill.color = 0xFFFF5C8A.toInt()
+        fill.alpha = (alpha * 255f).toInt()
         c.drawPath(path, fill)
-        line.color = 0xFF16233A.toInt()
-        line.strokeWidth = 1.6f * u
-        c.drawPath(path, line)
+
+        // 4. Tiny 4-point sparkles drifting outward
+        val spDist = (10f + 16f * ease) * dp
+        val spSize = (3.2f * (1f - t * 0.4f)) * dp
+        fill.color = 0xFFFFE57F.toInt()
+        fill.alpha = (alpha * 0.92f * 255f).toInt()
+        val offsets = arrayOf(-1f to -1f, 1f to -1f, -0.85f to 0.7f, 0.85f to 0.7f)
+        for ((ox, oy) in offsets) {
+            val sx = cx + ox * spDist * 0.72f
+            val sy = cy + oy * spDist * 0.72f
+            path.reset()
+            path.moveTo(sx, sy - spSize)
+            path.lineTo(sx + spSize * 0.35f, sy - spSize * 0.35f)
+            path.lineTo(sx + spSize, sy)
+            path.lineTo(sx + spSize * 0.35f, sy + spSize * 0.35f)
+            path.lineTo(sx, sy + spSize)
+            path.lineTo(sx - spSize * 0.35f, sy + spSize * 0.35f)
+            path.lineTo(sx - spSize, sy)
+            path.lineTo(sx - spSize * 0.35f, sy - spSize * 0.35f)
+            path.close()
+            c.drawPath(path, fill)
+        }
     }
 
     companion object {
@@ -385,6 +429,7 @@ class ChibiFxView(context: Context) : View(context) {
         const val EMOTE_ALARM = 8
         const val EMOTE_BATTERY = 9
         private const val LIFE = 1800L
+        private const val PAT_FX_LIFE = 450L
 
         fun drawGift(c: Canvas, kind: Int, cx: Float, cy: Float, size: Float, p: Paint, path: Path) {
             val u = size / 48f

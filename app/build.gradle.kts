@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.androidApplication)
     alias(libs.plugins.composeCompiler)
@@ -15,18 +17,47 @@ android {
         applicationId = "com.rizqing.blueoschibi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 240
-        versionName = "1.0.6"
+        versionCode = 250
+        versionName = "1.0.7"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.isFile) {
+            keystorePropsFile.inputStream().use { load(it) }
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("KEYSTORE_PATH")
+                ?: keystoreProps.getProperty("storeFile")
+                ?: "release.jks"
+            val ksFile = rootProject.file(ksPath.removePrefix("../"))
+            storeFile = if (ksFile.exists()) ksFile else file(ksPath)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+                ?: keystoreProps.getProperty("storePassword")
+                ?: ""
+            keyAlias = System.getenv("KEY_ALIAS")
+                ?: keystoreProps.getProperty("keyAlias")
+                ?: ""
+            keyPassword = System.getenv("KEY_PASSWORD")
+                ?: keystoreProps.getProperty("keyPassword")
+                ?: ""
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
         debug {
             isMinifyEnabled = false

@@ -43,15 +43,15 @@ fun isCouiDark(config: ChibiConfig): Boolean = when (config.appearanceMode) {
 
 @Composable
 fun couiCanvasColor(config: ChibiConfig): Color =
-    if (isCouiDark(config)) Color(0xFF07080D) else Color(0xFFF3F5FA)
+    if (isCouiDark(config)) Color(0xFF000000) else Color(0xFFF3F5FA)
 
 @Composable
 fun couiCardSurface(config: ChibiConfig): Color =
-    if (isCouiDark(config)) Color(0x281C1C24) else Color(0xCCFFFFFF)
+    if (isCouiDark(config)) Color(0xFF16161A) else Color(0xCCFFFFFF)
 
 @Composable
 fun couiHairlineColor(config: ChibiConfig): Color =
-    if (isCouiDark(config)) Color(0x26FFFFFF) else Color(0x16000000)
+    if (isCouiDark(config)) Color(0x14FFFFFF) else Color(0x16000000)
 
 fun couiGlassBorderBrush(dark: Boolean): Brush = Brush.linearGradient(
     colors = if (dark) {
@@ -96,7 +96,7 @@ fun Coui17SectionHeader(title: String) {
 fun Coui17GroupedCard(
     config: ChibiConfig,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 26.dp,
+    cornerRadius: Dp = 22.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val dark = isCouiDark(config)
@@ -104,7 +104,7 @@ fun Coui17GroupedCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, couiGlassBorderBrush(dark), shape),
+            .then(if (dark) Modifier else Modifier.border(0.8.dp, couiGlassBorderBrush(false), shape)),
         cornerRadius = cornerRadius,
         insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
         colors = CardDefaults.defaultColors(color = couiCardSurface(config)),

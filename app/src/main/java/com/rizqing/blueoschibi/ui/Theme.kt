@@ -71,7 +71,31 @@ fun BlueOSChibiTheme(
             ThemeController(colorSchemeMode = schemeMode)
         }
     }
-    COUITheme(controller = controller, content = content)
+    val isDark = isThemeDark(config)
+    COUITheme(controller = controller) {
+        if (isDark) {
+            val scheme = COUITheme.colorScheme
+            val neutralScheme = remember(scheme) {
+                scheme.copy(
+                    background = Color(0xFF000000),
+                    backgroundTop = Color(0xFF000000),
+                    backgroundWithCard = Color(0xFF000000),
+                    backgroundElevated = Color(0xFF151518),
+                    backgroundElevatedWithCard = Color(0xFF151518),
+                    surface = Color(0xFF000000),
+                    surfaceTop = Color(0xFF000000),
+                    surfaceWithCard = Color(0xFF151518),
+                    surfaceContainerHighest = Color(0xFF1C1C20),
+                    cardBackground = Color(0xFF16161A),
+                    secondaryContainer = Color(0xFF1C1C20),
+                    secondaryButton = Color(0xFF1C1C20),
+                )
+            }
+            COUITheme(colors = neutralScheme, content = content)
+        } else {
+            content()
+        }
+    }
 }
 
 @Composable

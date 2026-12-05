@@ -113,6 +113,8 @@ fun SoftwareUpdateScreen(
     var changelogExpanded by remember { mutableStateOf(true) }
     var downloading by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
+    var downloadedBytes by remember { mutableStateOf(0L) }
+    var totalBytes by remember { mutableStateOf(0L) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
     var showChangelogSheet by remember { mutableStateOf(false) }
     val otaPrefs = remember { context.getSharedPreferences("ota_cache", android.content.Context.MODE_PRIVATE) }
@@ -212,6 +214,7 @@ fun SoftwareUpdateScreen(
                 SmallTopAppBar(
                     title = "Software Update",
                     subtitle = "BA Companion",
+                    color = Color.Transparent,
                     actions = {
                         TextButton(
                             text = "Done",
@@ -243,9 +246,13 @@ fun SoftwareUpdateScreen(
                             } else if (rel.apkUrl.isNotBlank()) {
                                 downloading = true
                                 progress = 0f
+                                downloadedBytes = 0L
+                                totalBytes = rel.apkSizeBytes
                                 scope.launch {
-                                    RepoHelper.downloadOtaApk(context, rel) { p ->
+                                    RepoHelper.downloadOtaApk(context, rel) { p, dl, tot ->
                                         progress = p
+                                        downloadedBytes = dl
+                                        if (tot > 0L) totalBytes = tot
                                     }.onSuccess { apk ->
                                         downloadedApk = apk
                                         RepoHelper.launchApkInstaller(context, apk)
@@ -551,20 +558,39 @@ fun SoftwareUpdateScreen(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 18.dp,
                     insideMargin = PaddingValues(16.dp),
+                    colors = CardDefaults.defaultColors(color = couiCardSurface(config)),
                 ) {
-                    Text(
-                        text = "Downloading update... ${(progress * 100).toInt()}%",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = COUITheme.colorScheme.labelPrimary,
-                    )
+                    val dlMb = String.format(Locale.US, "%.1f MB", downloadedBytes / (1024f * 1024f))
+                    val totMb = if (totalBytes > 0L) {
+                        String.format(Locale.US, " / %.1f MB", totalBytes / (1024f * 1024f))
+                    } else {
+                        ""
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Downloading update...",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = COUITheme.colorScheme.labelPrimary,
+                        )
+                        Text(
+                            text = "$dlMb$totMb (${(progress * 100).toInt()}%)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primary,
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(secondary),
+                            .background(Color(0x24FFFFFF)),
                     ) {
                         Box(
                             modifier = Modifier

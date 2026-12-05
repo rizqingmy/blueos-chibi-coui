@@ -38,6 +38,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -52,9 +54,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -191,8 +195,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val dark = isCouiDark(config)
-    val canvasBg = if (dark) Color(0xFF060609) else COUITheme.colorScheme.background
-    val cardBg = if (dark) Color(0xFF141418) else couiCardSurface(config)
+    val canvasBg = if (dark) Color(0xFF000000) else COUITheme.colorScheme.background
+    val cardBg = if (dark) Color(0xFF16161A) else couiCardSurface(config)
 
     var activeCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     var hubQuery by remember { mutableStateOf("") }
@@ -371,144 +375,169 @@ private fun SettingsHubView(
 ) {
     val q = query.trim().lowercase()
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .then(scrollModifier),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 104.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(top = innerPadding.calculateTopPadding()),
     ) {
-        if (!statusBanner.isNullOrBlank()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.defaultColors(color = COUITheme.colorScheme.secondaryContainer),
-                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(statusBanner, fontSize = 13.sp, color = COUITheme.colorScheme.labelPrimary)
-                }
-            }
-        }
-
-        // Top Bar: Search settings pill on left + circular Profile Avatar on right
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        // Pinned Search Bar + Profile Avatar (never drops focus or clips under top bar)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchPillBar(
+                query = query,
+                onQueryChange = onQueryChange,
+                placeholder = if (strings.isBm) "Cari tetapan..." else "Search settings",
+                dark = dark,
+                cardBg = cardBg,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(COUITheme.colorScheme.primary.copy(alpha = 0.18f))
+                    .clickable { onOpenAbout() },
+                contentAlignment = Alignment.Center,
             ) {
-                SearchPillBar(
-                    query = query,
-                    onQueryChange = onQueryChange,
-                    placeholder = if (strings.isBm) "Cari tetapan..." else "Search settings",
-                    dark = dark,
-                    cardBg = cardBg,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(COUITheme.colorScheme.primary.copy(alpha = 0.22f))
-                        .border(1.2.dp, Color(0x33FFFFFF), CircleShape)
-                        .clickable { onOpenAbout() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (avatarBitmap != null) {
-                        Image(
-                            bitmap = avatarBitmap,
-                            contentDescription = "Profile",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Text(
-                            text = config.userName.take(1).uppercase(),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = COUITheme.colorScheme.labelPrimary,
-                        )
-                    }
+                if (avatarBitmap != null) {
+                    Image(
+                        bitmap = avatarBitmap,
+                        contentDescription = "Profile",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = config.userName.take(1).uppercase(),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = COUITheme.colorScheme.primary,
+                    )
                 }
             }
         }
 
-        if (q.isNotEmpty()) {
-            item {
-                SearchResultsList(
-                    query = q,
-                    config = config,
-                    strings = strings,
-                    dark = dark,
-                    cardBg = cardBg,
-                    hasOverlayPerm = hasOverlayPerm,
-                    ignoringBattery = ignoringBattery,
-                    a11yEnabled = a11yEnabled,
-                    liveActivityEnabled = liveActivityEnabled,
-                    onUpdateConfig = onUpdateConfig,
-                    onToggleOverlay = onToggleOverlay,
-                    onOpenOverlayPermission = onOpenOverlayPermission,
-                    onOpenBatteryOptimization = onOpenBatteryOptimization,
-                    onOpenSoftwareUpdate = onOpenSoftwareUpdate,
-                    onReplayTutorial = onReplayTutorial,
-                    onPickIntroIcon = onPickIntroIcon,
-                    onPinCustomIcon = onPinCustomIcon,
-                    onResetIntroIcon = onResetIntroIcon,
-                    onOpenBugReport = onOpenBugReport,
-                )
-            }
-        } else {
-            items(SETTINGS_CATEGORIES.size) { idx ->
-                val meta = SETTINGS_CATEGORIES[idx]
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(68.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(0.8.dp, if (dark) Color(0x1CFFFFFF) else Color(0x12000000), RoundedCornerShape(22.dp))
-                        .clickable { onOpenCategory(meta.category) }
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(meta.accent.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center,
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(scrollModifier),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 4.dp,
+                bottom = innerPadding.calculateBottomPadding() + 104.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (!statusBanner.isNullOrBlank()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 18.dp,
+                        colors = CardDefaults.defaultColors(color = cardBg),
+                        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     ) {
-                        Text(text = meta.icon, fontSize = 18.sp)
+                        Text(statusBanner, fontSize = 13.sp, color = COUITheme.colorScheme.labelPrimary)
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (strings.isBm) meta.titleBm else meta.titleEn,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = COUITheme.colorScheme.labelPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (strings.isBm) meta.subtitleBm else meta.subtitleEn,
-                            fontSize = 11.5.sp,
-                            color = COUITheme.colorScheme.labelSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = "›",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = COUITheme.colorScheme.labelSecondary,
+                }
+            }
+
+            if (q.isNotEmpty()) {
+                item {
+                    SearchResultsList(
+                        query = q,
+                        config = config,
+                        strings = strings,
+                        dark = dark,
+                        cardBg = cardBg,
+                        hasOverlayPerm = hasOverlayPerm,
+                        ignoringBattery = ignoringBattery,
+                        a11yEnabled = a11yEnabled,
+                        liveActivityEnabled = liveActivityEnabled,
+                        onOpenCategory = onOpenCategory,
+                        onUpdateConfig = onUpdateConfig,
+                        onToggleOverlay = onToggleOverlay,
+                        onOpenOverlayPermission = onOpenOverlayPermission,
+                        onOpenBatteryOptimization = onOpenBatteryOptimization,
+                        onOpenSoftwareUpdate = onOpenSoftwareUpdate,
+                        onReplayTutorial = onReplayTutorial,
+                        onPickIntroIcon = onPickIntroIcon,
+                        onPinCustomIcon = onPinCustomIcon,
+                        onResetIntroIcon = onResetIntroIcon,
+                        onOpenBugReport = onOpenBugReport,
                     )
+                }
+            } else {
+                val groups = listOf(
+                    listOf(SettingsCategory.Overlay, SettingsCategory.Reactions, SettingsCategory.Behavior),
+                    listOf(SettingsCategory.Performance, SettingsCategory.Customization),
+                    listOf(SettingsCategory.Accessibility, SettingsCategory.Diagnostics),
+                )
+                items(groups.size) { groupIdx ->
+                    val cats = groups[groupIdx].mapNotNull { c ->
+                        SETTINGS_CATEGORIES.firstOrNull { it.category == c }
+                    }
+                    SubPageCard(dark = dark, cardBg = cardBg) {
+                        cats.forEachIndexed { idx, meta ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenCategory(meta.category) }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(meta.accent.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = meta.icon, fontSize = 18.sp)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (strings.isBm) meta.titleBm else meta.titleEn,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = COUITheme.colorScheme.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = if (strings.isBm) meta.subtitleBm else meta.subtitleEn,
+                                        fontSize = 12.5.sp,
+                                        color = Color(0xFF8E8E93),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = ">",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF6E6E73),
+                                )
+                            }
+                            if (idx < cats.lastIndex) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 68.dp, end = 16.dp)
+                                        .height(0.5.dp)
+                                        .background(if (dark) Color(0x14FFFFFF) else Color(0x14000000)),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -564,27 +593,27 @@ private fun SettingsSubPageView(
     val styleNames = MonetPaletteStyles.map { it.first }
     val swatchColors = listOf(Color(0xFF128AFA)) + SeedColors.drop(1).mapNotNull { it.second }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .then(scrollModifier),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = innerPadding.calculateBottomPadding() + 104.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(top = innerPadding.calculateTopPadding()),
     ) {
-        // Sub-page Top Header: circular < Back button + large bold Title + Search pill
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Sub-page Top Header: circular < Back button + Title + pinned Search pill
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(cardBg)
-                        .border(0.8.dp, if (dark) Color(0x22FFFFFF) else Color(0x14000000), CircleShape)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -597,20 +626,36 @@ private fun SettingsSubPageView(
                 }
                 Text(
                     text = if (strings.isBm) meta.titleBm else meta.titleEn,
-                    fontSize = 24.sp,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
                     color = COUITheme.colorScheme.labelPrimary,
-                )
-                SearchPillBar(
-                    query = query,
-                    onQueryChange = onQueryChange,
-                    placeholder = if (strings.isBm) "Cari tetapan..." else "Search settings",
-                    dark = dark,
-                    cardBg = cardBg,
-                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            SearchPillBar(
+                query = query,
+                onQueryChange = onQueryChange,
+                placeholder = if (strings.isBm) "Cari tetapan..." else "Search settings",
+                dark = dark,
+                cardBg = cardBg,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(scrollModifier),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 6.dp,
+                bottom = innerPadding.calculateBottomPadding() + 104.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
 
         when (category) {
             SettingsCategory.Overlay -> {
@@ -681,6 +726,15 @@ private fun SettingsSubPageView(
                                 onCheckedChange = { v -> onUpdateConfig { it.copy(touchLocked = v) } },
                                 title = if (strings.isBm) "Kunci Tembus Sentuhan" else "Lock Touch-Through",
                                 summary = if (strings.isBm) "Lalukan semua sentuhan terus ke aplikasi di bawah" else "Pass all taps straight through chibis",
+                            )
+                            Coui17Hairline(config = config)
+                        }
+                        if (matches("Opacity", "Cap", "Touch", "Safe", "79", "Kelegapan")) {
+                            SwitchPreference(
+                                checked = config.touchSafeOpacityCap,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(touchSafeOpacityCap = v) } },
+                                title = if (strings.isBm) "Had Kelegapan Selamat (79%)" else "Touch-Safe Opacity Cap (79%)",
+                                summary = if (strings.isBm) "Hadkan kelegapan 79% untuk elak sekatan sentuhan One UI/XOS" else "Cap overlay alpha at 79% if One UI/XOS blocks taps near chibis",
                             )
                         }
                     }
@@ -1313,6 +1367,7 @@ private fun SettingsSubPageView(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1324,12 +1379,12 @@ private fun SearchPillBar(
     cardBg: Color,
     modifier: Modifier = Modifier,
 ) {
+    val focusManager = LocalFocusManager.current
     Row(
         modifier = modifier
-            .height(46.dp)
+            .height(44.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(cardBg)
-            .border(0.8.dp, if (dark) Color(0x1CFFFFFF) else Color(0x12000000), RoundedCornerShape(999.dp))
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1340,13 +1395,17 @@ private fun SearchPillBar(
                 Text(
                     text = placeholder,
                     fontSize = 14.sp,
-                    color = COUITheme.colorScheme.labelSecondary,
+                    color = Color(0xFF8E8E93),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 textStyle = TextStyle(
                     fontSize = 14.sp,
                     color = COUITheme.colorScheme.labelPrimary,
@@ -1356,12 +1415,21 @@ private fun SearchPillBar(
             )
         }
         if (query.isNotEmpty()) {
-            Text(
-                text = "✕",
-                fontSize = 14.sp,
-                color = COUITheme.colorScheme.labelSecondary,
-                modifier = Modifier.clickable { onQueryChange("") },
-            )
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (dark) Color(0x22FFFFFF) else Color(0x14000000))
+                    .clickable { onQueryChange("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "×",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = COUITheme.colorScheme.labelSecondary,
+                )
+            }
         }
     }
 }
@@ -1377,10 +1445,24 @@ private fun SubPageCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(cardBg)
-            .border(0.8.dp, if (dark) Color(0x1CFFFFFF) else Color(0x12000000), RoundedCornerShape(22.dp)),
+            .then(
+                if (dark) Modifier else Modifier.border(0.8.dp, Color(0x12000000), RoundedCornerShape(22.dp)),
+            ),
         content = content,
     )
 }
+
+private data class SettingsSearchEntry(
+    val titleEn: String,
+    val titleBm: String,
+    val subtitleEn: String,
+    val subtitleBm: String,
+    val category: SettingsCategory,
+    val keywords: String,
+    val checked: Boolean? = null,
+    val onToggle: ((Boolean) -> Unit)? = null,
+    val onClick: (() -> Unit)? = null,
+)
 
 @Composable
 private fun SearchResultsList(
@@ -1393,6 +1475,7 @@ private fun SearchResultsList(
     ignoringBattery: Boolean,
     a11yEnabled: Boolean,
     liveActivityEnabled: Boolean,
+    onOpenCategory: (SettingsCategory) -> Unit,
     onUpdateConfig: ((ChibiConfig) -> ChibiConfig) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onOpenOverlayPermission: () -> Unit,
@@ -1404,162 +1487,283 @@ private fun SearchResultsList(
     onResetIntroIcon: () -> Unit,
     onOpenBugReport: () -> Unit,
 ) {
-    val context = LocalContext.current
-    fun hit(vararg keys: String): Boolean = keys.any { it.contains(query, ignoreCase = true) }
+    val entries = remember(
+        config,
+        strings.isBm,
+        hasOverlayPerm,
+        ignoringBattery,
+        a11yEnabled,
+        liveActivityEnabled,
+    ) {
+        listOf(
+            SettingsSearchEntry(
+                titleEn = "Floating Chibi Pet",
+                titleBm = "Haiwan Chibi Terapung",
+                subtitleEn = "Keep chibis floating even when app is closed",
+                subtitleBm = "Kekalkan chibi terapung walaupun aplikasi ditutup",
+                category = SettingsCategory.Overlay,
+                keywords = "floating overlay pet terapung",
+                checked = config.overlayEnabled,
+                onToggle = onToggleOverlay,
+            ),
+            SettingsSearchEntry(
+                titleEn = "Home Screen Grid",
+                titleBm = "Grid Skrin Utama",
+                subtitleEn = "${config.gridCols}×${config.gridRows} shelf snap layout",
+                subtitleBm = "Susun atur grid ${config.gridCols}×${config.gridRows}",
+                category = SettingsCategory.Overlay,
+                keywords = "grid layout shelf susun atur",
+            ),
+            SettingsSearchEntry(
+                titleEn = "Float Above Keyboard",
+                titleBm = "Apung Atas Papan Kekunci",
+                subtitleEn = "Lift chibis above the on-screen keyboard",
+                subtitleBm = "Angkat chibi di atas papan kekunci",
+                category = SettingsCategory.Overlay,
+                keywords = "keyboard float ime lift papan kekunci",
+                checked = config.keyboardLift,
+                onToggle = { v -> onUpdateConfig { it.copy(keyboardLift = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Bottom Safe Margin",
+                titleBm = "Zon Selamat Bawah",
+                subtitleEn = "${config.bottomSafeMarginDp} dp above bottom edge",
+                subtitleBm = "${config.bottomSafeMarginDp} dp dari bahagian bawah",
+                category = SettingsCategory.Overlay,
+                keywords = "bottom margin safe zon selamat bawah",
+            ),
+            SettingsSearchEntry(
+                titleEn = "Lock Touch-Through",
+                titleBm = "Kunci Tembus Sentuhan",
+                subtitleEn = "Pass all touches straight through chibis",
+                subtitleBm = "Lepaskan semua sentuhan terus ke skrin",
+                category = SettingsCategory.Overlay,
+                keywords = "lock touch through passthrough kunci sentuhan",
+                checked = config.touchLocked,
+                onToggle = { v -> onUpdateConfig { it.copy(touchLocked = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Touch-Safe Opacity Cap (79%)",
+                titleBm = "Had Kelegapan Selamat (79%)",
+                subtitleEn = "Cap overlay alpha at 79% if One UI/XOS blocks taps near chibis",
+                subtitleBm = "Hadkan kelegapan 79% untuk elak sekatan sentuhan One UI/XOS",
+                category = SettingsCategory.Overlay,
+                keywords = "opacity cap 79 touch safe transparent one ui xos",
+                checked = config.touchSafeOpacityCap,
+                onToggle = { v -> onUpdateConfig { it.copy(touchSafeOpacityCap = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "System Reactions Master",
+                titleBm = "Reaksi Sistem Utama",
+                subtitleEn = "React to music, battery, alarms & alerts",
+                subtitleBm = "Reaksi muzik, bateri, penggera & notis",
+                category = SettingsCategory.Reactions,
+                keywords = "system reactions master reaksi sistem",
+                checked = config.reactionsMaster,
+                onToggle = { v -> onUpdateConfig { it.copy(reactionsMaster = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Charging & Battery Alerts",
+                titleBm = "Amaran Cas & Bateri",
+                subtitleEn = "React to plug in/out, low & 100% full",
+                subtitleBm = "Reaksi pengecasan, bateri rendah & penuh",
+                category = SettingsCategory.Reactions,
+                keywords = "battery charging cas bateri alert",
+                checked = config.reactBattery,
+                onToggle = { v -> onUpdateConfig { it.copy(reactBattery = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Custom Battery Alert %",
+                titleBm = "Amaran Bateri Tersuai %",
+                subtitleEn = "Remind to unplug at ${config.customBatteryAlertPct}%",
+                subtitleBm = "Peringatan cabut cas pada ${config.customBatteryAlertPct}%",
+                category = SettingsCategory.Reactions,
+                keywords = "custom battery alert percent peratus bateri",
+                checked = config.customBatteryAlertEnabled,
+                onToggle = { v -> onUpdateConfig { it.copy(customBatteryAlertEnabled = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Character Gyro & Shake",
+                titleBm = "Giroskop & Goncang Chibi",
+                subtitleEn = "Shake phone to make chibis bounce",
+                subtitleBm = "Goncang telefon untuk buat chibi melompat",
+                category = SettingsCategory.Reactions,
+                keywords = "gyro shake goncang giroskop",
+                checked = config.gyroShakeEnabled,
+                onToggle = { v -> onUpdateConfig { it.copy(gyroShakeEnabled = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Headpat & Interactive Touch",
+                titleBm = "Usap Kepala & Sentuhan",
+                subtitleEn = "Pet chibi's head for heart & sparkle reactions",
+                subtitleBm = "Usap kepala chibi untuk reaksi hati",
+                category = SettingsCategory.Behavior,
+                keywords = "headpat pat pet usap kepala sentuhan",
+                checked = config.pat,
+                onToggle = { v -> onUpdateConfig { it.copy(pat = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Autonomous Walking & Sitting",
+                titleBm = "Berjalan & Duduk Automatik",
+                subtitleEn = "Let chibis patrol shelves and rest",
+                subtitleBm = "Biarkan chibi berjalan dan berehat sendiri",
+                category = SettingsCategory.Behavior,
+                keywords = "walk sit patrol jalan duduk kelakuan",
+                checked = config.walk,
+                onToggle = { v -> onUpdateConfig { it.copy(walk = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Speech Bubbles",
+                titleBm = "Buih Bualan",
+                subtitleEn = "Show floating dialogue lines above chibis",
+                subtitleBm = "Papar dialog comel di atas chibi",
+                category = SettingsCategory.Behavior,
+                keywords = "speech bubble dialog bualan",
+                checked = config.speech,
+                onToggle = { v -> onUpdateConfig { it.copy(speech = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Graphics Backend & FPS",
+                titleBm = "Enjin Grafik & FPS",
+                subtitleEn = "OpenGL ES / Vulkan, quality & ${config.idleFps} FPS",
+                subtitleBm = "Vulkan / OpenGL ES, kualiti & ${config.idleFps} FPS",
+                category = SettingsCategory.Performance,
+                keywords = "graphics vulkan opengl backend fps quality render grafik kualiti",
+            ),
+            SettingsSearchEntry(
+                titleEn = "Chibi Size & Opacity",
+                titleBm = "Saiz & Kelegapan Chibi",
+                subtitleEn = "${config.sizeDp} dp • ${config.characterOpacityPct}% opacity",
+                subtitleBm = "${config.sizeDp} dp • ${config.characterOpacityPct}% kelegapan",
+                category = SettingsCategory.Performance,
+                keywords = "size opacity alpha transparency saiz kelegapan",
+            ),
+            SettingsSearchEntry(
+                titleEn = "Monet Dynamic Theme",
+                titleBm = "Tema Dinamik Monet",
+                subtitleEn = "Accent color from wallpaper or seed",
+                subtitleBm = "Warna aksen daripada kertas dinding",
+                category = SettingsCategory.Customization,
+                keywords = "monet theme color accent warna tema",
+                checked = config.monetEnabled,
+                onToggle = { v -> onUpdateConfig { it.copy(monetEnabled = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Profile & Banner 3D Gyro Tilt",
+                titleBm = "Condong Giroskop 3D Profil",
+                subtitleEn = "Smoothly tilt About hero card in 3D (±10°)",
+                subtitleBm = "Condong kad profil 3D mengikut giroskop",
+                category = SettingsCategory.Customization,
+                keywords = "profile banner gyro tilt 3d about",
+                checked = config.profileGyroTiltEnabled,
+                onToggle = { v -> onUpdateConfig { it.copy(profileGyroTiltEnabled = v) } },
+            ),
+            SettingsSearchEntry(
+                titleEn = "Custom Intro Icon & Shortcut",
+                titleBm = "Ikon Intro & Pintasan",
+                subtitleEn = if (config.introIconPath.isNotEmpty()) "Custom photo active" else "Pick custom photo or pin shortcut",
+                subtitleBm = "Pilih foto tersuai atau semat pintasan",
+                category = SettingsCategory.Customization,
+                keywords = "icon intro shortcut pin custom ikon pintasan",
+                onClick = onPickIntroIcon,
+            ),
+            SettingsSearchEntry(
+                titleEn = "Accessibility Service (IME & Social)",
+                titleBm = "Perkhidmatan Kebolehcapaian",
+                subtitleEn = if (a11yEnabled) "Active" else "Tap to enable in Settings",
+                subtitleBm = if (a11yEnabled) "Aktif" else "Ketik untuk aktifkan",
+                category = SettingsCategory.Accessibility,
+                keywords = "accessibility kebolehcapaian ime restricted",
+            ),
+            SettingsSearchEntry(
+                titleEn = "Live Activities Access",
+                titleBm = "Akses Aktiviti Langsung",
+                subtitleEn = if (liveActivityEnabled) "Active" else "Notification Listener permission",
+                subtitleBm = if (liveActivityEnabled) "Aktif" else "Kebenaran pendengar notifikasi",
+                category = SettingsCategory.Accessibility,
+                keywords = "live activities stopwatch alarm recording notification rakaman",
+            ),
+            SettingsSearchEntry(
+                titleEn = "Overlay & Battery Permissions",
+                titleBm = "Kebenaran Overlay & Bateri",
+                subtitleEn = "Overlay: ${if (hasOverlayPerm) "Granted" else "Needed"} • Battery: ${if (ignoringBattery) "Unrestricted" else "Optimize"}",
+                subtitleBm = "Overlay & pengoptimuman bateri latar belakang",
+                category = SettingsCategory.Accessibility,
+                keywords = "permission overlay battery background kebenaran bateri",
+                onClick = if (!hasOverlayPerm) onOpenOverlayPermission else onOpenBatteryOptimization,
+            ),
+            SettingsSearchEntry(
+                titleEn = "Language & Tutorial",
+                titleBm = "Bahasa & Panduan",
+                subtitleEn = strings.replayTutorialSummary,
+                subtitleBm = strings.replayTutorialSummary,
+                category = SettingsCategory.Diagnostics,
+                keywords = "language bahasa english melayu tutorial guide panduan",
+                onClick = onReplayTutorial,
+            ),
+            SettingsSearchEntry(
+                titleEn = "Bug Report & Logs",
+                titleBm = "Laporan & Log Ralat",
+                subtitleEn = "TOUCH / OTA / FILAMENT logs & .TXT/.JSON export",
+                subtitleBm = "Log TOUCH / OTA / FILAMENT & eksport .TXT/.JSON",
+                category = SettingsCategory.Diagnostics,
+                keywords = "bug log report touch ota export txt json ralat",
+                onClick = onOpenBugReport,
+            ),
+            SettingsSearchEntry(
+                titleEn = "Software Update (OTA)",
+                titleBm = "Kemas Kini Perisian (OTA)",
+                subtitleEn = "v${RepoHelper.APP_VERSION_NAME} • Check GitHub Releases",
+                subtitleBm = "v${RepoHelper.APP_VERSION_NAME} • Semak GitHub Releases",
+                category = SettingsCategory.Diagnostics,
+                keywords = "update ota version software kemas kini",
+                onClick = onOpenSoftwareUpdate,
+            ),
+        )
+    }
+
+    val matches = remember(entries, query) {
+        entries.filter { e ->
+            e.titleEn.contains(query, ignoreCase = true) ||
+                e.titleBm.contains(query, ignoreCase = true) ||
+                e.subtitleEn.contains(query, ignoreCase = true) ||
+                e.subtitleBm.contains(query, ignoreCase = true) ||
+                e.keywords.contains(query, ignoreCase = true)
+        }
+    }
 
     SubPageCard(dark = dark, cardBg = cardBg) {
-        if (hit("floating", "overlay", "pet", "terapung")) {
-            SwitchPreference(
-                checked = config.overlayEnabled,
-                onCheckedChange = onToggleOverlay,
-                title = "Floating Chibi Pet",
-                summary = "Keep chibis floating even when app is closed",
+        if (matches.isEmpty()) {
+            Text(
+                text = if (strings.isBm) "Tiada tetapan sepadan dengan \"$query\"" else "No settings matching \"$query\"",
+                fontSize = 13.5.sp,
+                color = Color(0xFF8E8E93),
+                modifier = Modifier.padding(18.dp),
             )
-            Coui17Hairline(config = config)
-        }
-        if (hit("keyboard", "float", "papan kekunci")) {
-            SwitchPreference(
-                checked = config.keyboardLift,
-                onCheckedChange = { v -> onUpdateConfig { it.copy(keyboardLift = v) } },
-                title = "Float Above Keyboard",
-                summary = "Lift chibis above the on-screen keyboard",
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("bottom", "margin", "safe", "zon")) {
-            SliderPreference(
-                value = config.bottomSafeMarginDp.toFloat(),
-                onValueChange = { v -> onUpdateConfig { it.copy(bottomSafeMarginDp = v.roundToInt()) } },
-                title = "Bottom Safe Margin",
-                summary = "${config.bottomSafeMarginDp} dp above bottom edge",
-                valueText = "${config.bottomSafeMarginDp} dp",
-                valueRange = 0f..360f,
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("gyro", "shake", "giroskop")) {
-            SwitchPreference(
-                checked = config.gyroShakeEnabled,
-                onCheckedChange = { v -> onUpdateConfig { it.copy(gyroShakeEnabled = v) } },
-                title = "Character Gyro & Shake",
-                summary = "Shake phone to make chibis bounce",
-            )
-            SwitchPreference(
-                checked = config.profileGyroTiltEnabled,
-                onCheckedChange = { v -> onUpdateConfig { it.copy(profileGyroTiltEnabled = v) } },
-                title = "Profile & Banner 3D Gyro Tilt",
-                summary = "Tilt About hero card in 3D (±10°)",
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("battery", "charging", "bateri", "alert", "cas")) {
-            SwitchPreference(
-                checked = config.reactBattery,
-                onCheckedChange = { v -> onUpdateConfig { it.copy(reactBattery = v) } },
-                title = "Charging & Battery",
-                summary = "React to plug in/out, low & 100% full",
-            )
-            SwitchPreference(
-                checked = config.customBatteryAlertEnabled,
-                onCheckedChange = { v -> onUpdateConfig { it.copy(customBatteryAlertEnabled = v) } },
-                title = "Custom Battery Alert % (${config.customBatteryAlertPct}%)",
-                summary = "Remind to unplug at target %",
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("accessibility", "kebolehcapaian", "ime", "restricted")) {
-            ArrowPreference(
-                title = "Accessibility Service (IME & Social Media)",
-                summary = if (a11yEnabled) "Active" else "Tap to enable in Settings",
-                onClick = {
-                    try {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    } catch (_: Exception) {
-                    }
-                },
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("live", "activities", "stopwatch", "alarm", "recording", "rakaman")) {
-            ArrowPreference(
-                title = "Live Activities Access",
-                summary = if (liveActivityEnabled) "Active" else "Tap to enable Notification Listener",
-                onClick = {
-                    try {
-                        context.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
-                    } catch (_: Exception) {
-                    }
-                },
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("monet", "theme", "color", "icon", "intro", "shortcut")) {
-            SwitchPreference(
-                checked = config.monetEnabled,
-                onCheckedChange = { v -> onUpdateConfig { it.copy(monetEnabled = v) } },
-                title = "Monet Dynamic Theme",
-                summary = "Extract palette from wallpaper or seed color",
-            )
-            ArrowPreference(
-                title = "Custom Intro Icon",
-                summary = if (config.introIconPath.isNotEmpty()) "Custom photo active" else "Pick custom photo",
-                onClick = onPickIntroIcon,
-            )
-            ArrowPreference(
-                title = "Pin Custom Photo Icon",
-                summary = "Add home screen shortcut",
-                onClick = onPinCustomIcon,
-            )
-            if (config.introIconPath.isNotEmpty()) {
-                ArrowPreference(title = "Reset Intro Icon", summary = "Restore default", onClick = onResetIntroIcon)
+        } else {
+            matches.forEachIndexed { idx, item ->
+                val title = if (strings.isBm) item.titleBm else item.titleEn
+                val subtitle = if (strings.isBm) item.subtitleBm else item.subtitleEn
+                if (item.checked != null && item.onToggle != null) {
+                    SwitchPreference(
+                        checked = item.checked,
+                        onCheckedChange = item.onToggle,
+                        title = title,
+                        summary = subtitle,
+                    )
+                } else {
+                    ArrowPreference(
+                        title = title,
+                        summary = subtitle,
+                        onClick = {
+                            item.onClick?.invoke() ?: onOpenCategory(item.category)
+                        },
+                    )
+                }
+                if (idx < matches.lastIndex) {
+                    Coui17Hairline(config = config)
+                }
             }
-            Coui17Hairline(config = config)
-        }
-        if (hit("bug", "log", "report", "ralat", "export", "txt", "json")) {
-            ArrowPreference(
-                title = if (strings.isBm) "Laporan & Log Ralat" else "Bug Report & Logs",
-                summary = "Export .TXT / .JSON report",
-                onClick = onOpenBugReport,
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("update", "ota", "version", "software")) {
-            ArrowPreference(
-                title = "Software Update",
-                summary = "v${RepoHelper.APP_VERSION_NAME} • Check GitHub Releases",
-                onClick = onOpenSoftwareUpdate,
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("language", "bahasa", "tutorial", "guide")) {
-            ArrowPreference(
-                title = strings.replayTutorial,
-                summary = strings.replayTutorialSummary,
-                onClick = onReplayTutorial,
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("graphics", "vulkan", "opengl", "backend", "grafik", "fps", "render")) {
-            OverlayDropdownPreference(
-                items = GraphicsBackendLabels,
-                selectedIndex = config.graphicsBackend.coerceIn(0, 2),
-                title = if (strings.isBm) "Enjin Grafik" else "Graphics Backend",
-                summary = "Vulkan / OpenGL ES",
-                onSelectedIndexChange = { idx -> onUpdateConfig { it.copy(graphicsBackend = idx) } },
-            )
-            Coui17Hairline(config = config)
-        }
-        if (hit("permission", "overlay", "background")) {
-            ArrowPreference(
-                title = "Overlay Permission",
-                summary = if (hasOverlayPerm) "Granted" else "Tap to grant",
-                onClick = onOpenOverlayPermission,
-            )
-            ArrowPreference(
-                title = strings.keepRunningTitle,
-                summary = if (ignoringBattery) strings.keepRunningAllowed else strings.keepRunningTap,
-                onClick = onOpenBatteryOptimization,
-            )
         }
     }
 }

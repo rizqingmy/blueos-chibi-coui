@@ -543,19 +543,23 @@ fun MainScreen(
                 SmallTopAppBar(
                     title = "BA Companion",
                     subtitle = subtitleText,
+                    color = Color.Transparent,
                 )
             } else {
                 TopAppBar(
                     title = currentTab.label,
                     largeTitle = currentTab.label,
                     subtitle = subtitleText,
+                    color = Color.Transparent,
                     scrollBehavior = scrollBehavior,
                 )
             }
         },
         bottomBar = {
+            val navGlassColor = if (isCouiDark(config)) Color(0xE6141418) else Color(0xF0FFFFFF)
             FloatingNavigationBar(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                color = navGlassColor,
             ) {
                 AppTab.entries.forEachIndexed { idx, tab ->
                     val icon = when (tab) {
@@ -1324,10 +1328,8 @@ private fun AboutTab(
         }
     }
     val enabledCount = models.count { it.enabled }
-    val brand = remember { ChibiPrefs.deviceBrandName() }
-    val deviceModel = remember {
-        val mdl = Build.MODEL
-        if (mdl.startsWith(brand, ignoreCase = true)) mdl else "$brand $mdl"
+    val deviceModel = remember(context) {
+        com.rizqing.blueoschibi.data.DeviceNameResolver.getMarketingName(context)
     }
 
     var showEditProfile by remember { mutableStateOf(false) }
@@ -1994,7 +1996,7 @@ private fun AboutTab(
                                 otaDownloading = true
                                 otaProgress = 0
                                 scope.launch {
-                                    RepoHelper.downloadOtaApk(context, rel) { p ->
+                                    RepoHelper.downloadOtaApk(context, rel) { p, _, _ ->
                                         otaProgress = (p * 100f).roundToInt()
                                     }.onSuccess { apk ->
                                         otaApkFile = apk
